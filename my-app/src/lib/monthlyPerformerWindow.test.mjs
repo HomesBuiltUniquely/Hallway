@@ -25,8 +25,14 @@ function resolveMonthly(now) {
     displayMonthKey,
     scoringMonthKey,
     monthlyCardId: `crm-monthly-top-${scoringMonthKey}`,
-    publishedAt: `${displayMonthKey}-01T00:05:00+05:30`,
+    publishedAt: `${displayMonthKey}-01T10:00:00+05:30`,
   };
+}
+
+function shouldPublishMonthly(now) {
+  const displayMonthKey = istYmdFromDate(now).slice(0, 7);
+  const publishMs = new Date(`${displayMonthKey}-01T10:00:00+05:30`).getTime();
+  return now.getTime() >= publishMs;
 }
 
 // Nov 2026 → score October, card id 2026-10
@@ -35,7 +41,13 @@ function resolveMonthly(now) {
   assert.equal(ctx.displayMonthKey, '2026-11');
   assert.equal(ctx.scoringMonthKey, '2026-10');
   assert.equal(ctx.monthlyCardId, 'crm-monthly-top-2026-10');
-  assert.equal(ctx.publishedAt, '2026-11-01T00:05:00+05:30');
+  assert.equal(ctx.publishedAt, '2026-11-01T10:00:00+05:30');
+}
+
+// Hidden before 10:00 IST on the 1st
+{
+  assert.equal(shouldPublishMonthly(new Date('2026-12-01T09:30:00+05:30')), false);
+  assert.equal(shouldPublishMonthly(new Date('2026-12-01T10:00:00+05:30')), true);
 }
 
 // Oct 1 → score September (no October winner yet)

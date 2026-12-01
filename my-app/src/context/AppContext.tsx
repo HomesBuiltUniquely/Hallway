@@ -30,6 +30,13 @@ import {
   fetchActions
 } from '../lib/crmApi';
 import { generateCrmAnnouncements, formatInrToLakhsOrCrores, createDynamicCrmAnnouncement } from '../lib/crmAnnouncementsGenerator';
+import {
+  collectDbBookingArchive,
+  mergeArchivedBookingsIntoMap,
+} from '../lib/hallwayFeedArchive';
+import { hallwayFeedMergedCreatedAt, sortFeedPostsNewestFirst } from '../lib/hallwayFeedSort';
+import { resolveMonthlyPerformerContext } from '../lib/hallwayMonthlyPerformer';
+import { resolveWeeklyPerformerContext } from '../lib/hallwayWeeklyPerformer';
 import { clearDesignHandoff, readDesignUserIdFromHandoff } from '../lib/modulePortals';
 import {
   isTodayOrYesterday,
@@ -827,6 +834,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }): FeedPost[] => {
     const viewerKey = reactionViewerKey(currentUser);
     const announcementsData = Array.isArray(input.announcementsData) ? input.announcementsData : [];
+    const dbBookingArchive = sortFeedPostsNewestFirst(
+      collectDbBookingArchive(announcementsData as FeedPost[])
+    );
     const overallTargets = input.overallTargets || [];
     const branchTargets = input.branchTargets || [];
     const leaderboardData = input.leaderboardData || [];
@@ -942,6 +952,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const announcementPostsMap = new Map<string, FeedPost>();
+    const monthlyCtx = resolveMonthlyPerformerContext();
+    const weeklyCtx = resolveWeeklyPerformerContext();
     for (const s of dynamicCrmSnippets) {
       const dbPost = announcementsMap.get(s.id);
       const localPost = currentPostsMap.get(s.id);
@@ -951,8 +963,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         viewerKey
       );
       const comments = mergeComments(s.comments, mergeComments(dbPost?.comments, localPost?.comments));
-      const mergedCreatedAt =
-        dbPost?.createdAt ?? localPost?.createdAt ?? currentPostsMap.get(s.id)?.createdAt ?? s.createdAt;
+      let mergedCreatedAt =
+        hallwayFeedMergedCreatedAt(
+          s.id,
+          s.createdAt,
+          dbPost?.createdAt,
+          localPost?.createdAt ?? currentPostsMap.get(s.id)?.createdAt
+        ) ?? s.createdAt;
+      if (s.id === monthlyCtx.monthlyCardId) mergedCreatedAt = monthlyCtx.cardCreatedAtIso;
+      if (s.id === monthlyCtx.milestoneCardId) mergedCreatedAt = monthlyCtx.milestoneCreatedAtIso;
+      if (s.id === weeklyCtx.cardId) mergedCreatedAt = weeklyCtx.cardCreatedAtIso;
       announcementPostsMap.set(s.id, {
         ...s,
         createdAt: mergedCreatedAt,
@@ -961,6 +981,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         commentsCount: Math.max(s.commentsCount || 0, comments.length),
       });
     }
+
+    mergeArchivedBookingsIntoMap(announcementPostsMap, dbBookingArchive, {
+      announcementsMap,
+      currentPostsMap,
+      mergeReactions,
+      mergeComments,
+      viewerKey,
+      cleanContent: cleanPostContent,
+    });
 
     for (const b of announcementBroadcasts) {
       if (announcementPostsMap.has(b.id)) {
@@ -985,16 +1014,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const suppressed = suppressedAnnouncementIdsRef.current;
-    return Array.from(announcementPostsMap.values())
-      .filter((p) => !suppressed.has(p.id))
-      .sort((a, b) => {
-        const tA = new Date(a.createdAt || 0).getTime();
-        const tB = new Date(b.createdAt || 0).getTime();
-        const safeA = Number.isFinite(tA) ? tA : 0;
-        const safeB = Number.isFinite(tB) ? tB : 0;
-        if (safeB !== safeA) return safeB - safeA;
-        return String(b.id).localeCompare(String(a.id));
-      });
+    return sortFeedPostsNewestFirst(
+      Array.from(announcementPostsMap.values()).filter((p) => !suppressed.has(p.id))
+    );
   };
 
   // Fetch announcements and live CRM targets / bookings

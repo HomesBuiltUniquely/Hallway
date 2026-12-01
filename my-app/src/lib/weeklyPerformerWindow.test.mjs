@@ -98,4 +98,14 @@ function formatScoredWeekLabel(mondayYmd, sundayYmd) {
   assert.ok(scoring.mondayYmd < PROGRAM_START);
 }
 
+// Monday 10:00 IST publish (Mon 30 Nov → score 23–29 Nov)
+{
+  const display = displayWeekBounds(new Date('2026-11-30T10:00:00+05:30'));
+  const publishedAt = `${display.mondayYmd}T10:00:00+05:30`;
+  assert.equal(publishedAt, '2026-11-30T10:00:00+05:30');
+  const before = new Date('2026-11-30T09:30:00+05:30').getTime();
+  const after = new Date(publishedAt).getTime();
+  assert.ok(before < after);
+}
+
 console.log('weeklyPerformerWindow.test.mjs: ok');

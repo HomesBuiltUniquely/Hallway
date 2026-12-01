@@ -1303,7 +1303,12 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         scoringMonth.toMs
       );
 
-      if (monthly.winner && monthly.winner.total > 0) {
+      const { shouldPublishMonthlyTopPerformerCard } = await import('./hallwayMonthlyPerformer');
+      if (
+        monthly.winner &&
+        monthly.winner.total > 0 &&
+        shouldPublishMonthlyTopPerformerCard(now)
+      ) {
         const monthAmount = formatQuote(monthly.winner.total);
         boardCards.push({
           id: monthlyCtx.monthlyCardId,
@@ -1327,7 +1332,7 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       }
 
       const ONE_CRORE_INR = 10_000_000;
-      if (monthly.companyTotal >= ONE_CRORE_INR) {
+      if (monthly.companyTotal >= ONE_CRORE_INR && shouldPublishMonthlyTopPerformerCard(now)) {
         const achieved = formatQuote(monthly.companyTotal);
         boardCards.push({
           id: monthlyCtx.milestoneCardId,
@@ -1357,6 +1362,43 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       try {
         const pool = getPool();
         await ensureHallwaySchema();
+
+        const liveBookingCardIds = new Set(
+          monthBookingDeals.map((d: { id?: string }) => `crm-booking-${d.id}`)
+        );
+        const ARCHIVE_SYNC_CAP = 40;
+        const { listPersistedBookingAnnouncementIds, patchBookingAnnouncementCopy } = await import('./db');
+        const { loadBookingsByIds } = await import('./hallwayBookingFeedFromCrm');
+        const persistedIds = await listPersistedBookingAnnouncementIds(pool);
+        const staleIds = persistedIds.filter((id) => !liveBookingCardIds.has(id)).slice(0, ARCHIVE_SYNC_CAP);
+        if (staleIds.length > 0) {
+          const staleDeals = await loadBookingsByIds(staleIds);
+          for (const d of staleDeals) {
+            const repRaw = String(d.assign || '').trim();
+            const exec = matchExecutive(repRaw);
+            const repName = exec ? exec.name : formatPersonName(repRaw);
+            const branch = branchLabelForTeam(teamNameForRep(exec));
+            const quote = Number(d.dealValue) || 0;
+            if (quote <= 0) continue;
+            const amount = formatQuote(quote);
+            const big = quote >= TEN_LAKH_INR;
+            const customer = d.customerName ? formatPersonName(d.customerName) : '';
+            const home = customer ? `${customer}'s home` : 'a home';
+            const ymd = String(d.listingDate || '').slice(0, 10) || todayIst;
+            const whoLabel = branch ? `${repName} (${branch})` : repName;
+            const cardId = `crm-booking-${d.id}`;
+            const title = big ? `Big one closed — ${repName}` : `New booking — ${repName}`;
+            const content = big
+              ? `${whoLabel} closed ${home} for ${amount}.`
+              : `${whoLabel} booked ${home} for ${amount}.`;
+            try {
+              await patchBookingAnnouncementCopy(pool, cardId, title, content, ymd);
+            } catch {
+              // best-effort
+            }
+          }
+        }
+
         await hydrateCrmFeedHallwayCreatedAt(pool, feed);
         const coalesced = coalesceAnnouncementFeed(feed, now);
         feed.length = 0;

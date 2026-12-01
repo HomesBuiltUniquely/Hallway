@@ -71,24 +71,47 @@ export function formatMonthLabel(monthKey: string): string {
   return `${MONTH_NAMES[m - 1]} ${y}`;
 }
 
+/** Monthly top performer + milestone cards publish 10:00 IST on the 1st of each month. */
+export const MONTHLY_PERFORMER_PUBLISH_HOUR_IST = 10;
+
+export function monthlyTopPerformerPublishAtIso(displayMonthKey: string): string {
+  return `${displayMonthKey}-01T${String(MONTHLY_PERFORMER_PUBLISH_HOUR_IST).padStart(2, '0')}:00:00+05:30`;
+}
+
 /**
- * Completed calendar month = previous month; card publishes at start of display month.
- * Example: during November, score October; card id crm-monthly-top-2026-10.
+ * Completed calendar month = previous month; card goes live 1st @ 10am IST.
+ * Example: during December, score November; id crm-monthly-top-2026-11.
  */
 export function resolveMonthlyPerformerContext(now = new Date()): MonthlyPerformerContext {
   const displayMonthKey = istYmdFromDate(now).slice(0, 7);
   const scoringMonthKey = previousMonthKey(displayMonthKey);
   const scoringBounds = monthBoundsForKey(scoringMonthKey);
-  const displayFirst = `${displayMonthKey}-01`;
+  const publishedAt = monthlyTopPerformerPublishAtIso(displayMonthKey);
   return {
     displayMonthKey,
     scoringBounds,
     monthlyCardId: monthlyPerformerCardId(scoringMonthKey),
     milestoneCardId: monthMilestoneCardId(scoringMonthKey),
     monthLabel: formatMonthLabel(scoringMonthKey),
-    cardCreatedAtIso: `${displayFirst}T00:05:00+05:30`,
-    milestoneCreatedAtIso: `${displayFirst}T00:04:00+05:30`,
+    cardCreatedAtIso: publishedAt,
+    milestoneCreatedAtIso: `${displayMonthKey}-01T09:59:00+05:30`,
   };
+}
+
+/** False before 10:00 IST on the 1st (feed + DB insert gate). */
+export function shouldPublishMonthlyTopPerformerCard(now = new Date()): boolean {
+  const displayMonthKey = istYmdFromDate(now).slice(0, 7);
+  const publishMs = new Date(monthlyTopPerformerPublishAtIso(displayMonthKey)).getTime();
+  return Number.isFinite(publishMs) && now.getTime() >= publishMs;
+}
+
+export function isVisibleMonthlyTopPerformerCardId(id: string, now = new Date()): boolean {
+  if (!String(id || '').startsWith('crm-monthly-top-')) return true;
+  const m = String(id).match(/^crm-monthly-top-(\d{4}-\d{2})$/);
+  if (!m) return false;
+  const { scoringBounds, monthlyCardId } = resolveMonthlyPerformerContext(now);
+  if (id !== monthlyCardId) return false;
+  return shouldPublishMonthlyTopPerformerCard(now);
 }
 
 /** Badge copy for coalesce on deal cards. */

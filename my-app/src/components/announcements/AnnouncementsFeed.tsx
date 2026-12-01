@@ -4,10 +4,12 @@ import React, { useEffect, useState } from 'react';
 import { Megaphone } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import HubLiveFeedCard from './HubLiveFeedCard';
+import { isVisibleMonthlyTopPerformerCardId } from '../../lib/hallwayMonthlyPerformer';
 import {
   isVisibleWeeklyTopPerformerCardId,
   resolveWeeklyPerformerContext,
 } from '../../lib/hallwayWeeklyPerformer';
+import { sortFeedPostsNewestFirst } from '../../lib/hallwayFeedSort';
 
 type TagFilter = 'ALL' | 'DEALS' | 'ANNOUNCEMENTS' | 'PERFORMERS' | 'MILESTONES';
 
@@ -26,6 +28,7 @@ export default function AnnouncementsFeed({
   const eligibleAnnouncements = (announcementPosts || []).filter((post) => {
     if (post.id.startsWith('crm-target-')) return false;
     if (post.id.startsWith('crm-weekly-top-') && !isVisibleWeeklyTopPerformerCardId(post.id)) return false;
+    if (post.id.startsWith('crm-monthly-top-') && !isVisibleMonthlyTopPerformerCardId(post.id)) return false;
     if (post.id.startsWith('crm-booking-token-')) return false;
     if (
       String(post.title || '')
@@ -100,22 +103,7 @@ export default function AnnouncementsFeed({
     return true;
   });
 
-  const sortedAnnouncements = [...filteredAnnouncements].sort((a, b) => {
-    const getTime = (p: typeof a) => {
-      if (p.createdAt) {
-        const t = new Date(p.createdAt).getTime();
-        if (Number.isFinite(t)) return t;
-      }
-      if (p.id?.startsWith('post-')) {
-        const num = Number(p.id.replace('post-', ''));
-        if (Number.isFinite(num)) return num;
-      }
-      return 0;
-    };
-    const diff = getTime(b) - getTime(a);
-    if (diff !== 0) return diff;
-    return String(b.id).localeCompare(String(a.id));
-  });
+  const sortedAnnouncements = sortFeedPostsNewestFirst(filteredAnnouncements);
 
   useEffect(() => {
     const targetId = new URLSearchParams(window.location.search).get('announcement');

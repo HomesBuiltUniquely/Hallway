@@ -1,6 +1,7 @@
 import mysql, { Pool } from 'mysql2/promise';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createdAtIsoFromDbValue } from './hallwayFeedSort';
 
 const DB_CONFIG = {
   host: process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com',
@@ -365,7 +366,7 @@ export async function getAnnouncements() {
         categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
         title: row.title,
         timestamp: row.timestamp_text || 'Just Now',
-        createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+        createdAt: createdAtIsoFromDbValue(row.created_at),
         author: {
           name: row.author_name || 'Leadership',
           avatar: row.author_avatar || '',
@@ -447,7 +448,7 @@ export async function getAnnouncementById(id: string) {
         categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
         title: row.title,
         timestamp: row.timestamp_text || 'Just Now',
-        createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+        createdAt: createdAtIsoFromDbValue(row.created_at),
         author: {
           name: row.author_name || 'Leadership',
           avatar: row.author_avatar || '',
@@ -716,6 +717,35 @@ async function syncCrmRecognitionTimestampText(
   }
 }
 
+export async function listPersistedBookingAnnouncementIds(pool: Pool): Promise<string[]> {
+  await ensureHallwaySchema();
+  const [rows] = await pool.query<any[]>(
+    `SELECT id FROM announcements
+     WHERE id LIKE 'crm-booking-%' AND id NOT LIKE 'crm-booking-token-%'`
+  );
+  return rows.map((r) => String(r.id));
+}
+
+export async function patchBookingAnnouncementCopy(
+  pool: Pool,
+  id: string,
+  title: string,
+  content: string,
+  timestampText?: string | null
+): Promise<void> {
+  await ensureHallwaySchema();
+  if (timestampText && /^\d{4}-\d{2}-\d{2}$/.test(timestampText.slice(0, 10))) {
+    await pool.query(`UPDATE announcements SET title = ?, content = ?, timestamp_text = ? WHERE id = ?`, [
+      title,
+      content,
+      timestampText.slice(0, 10),
+      id,
+    ]);
+    return;
+  }
+  await pool.query(`UPDATE announcements SET title = ?, content = ? WHERE id = ?`, [title, content, id]);
+}
+
 /** Load persisted Hallway first-seen times so feed coalesce can gate weekly honors. */
 export async function hydrateCrmFeedHallwayCreatedAt(
   pool: Pool,
@@ -731,12 +761,22 @@ export async function hydrateCrmFeedHallwayCreatedAt(
   const byId = new Map<string, string>();
   for (const r of rows) {
     if (!r?.id || !r.created_at) continue;
-    byId.set(String(r.id), new Date(r.created_at).toISOString());
+    byId.set(String(r.id), createdAtIsoFromDbValue(r.created_at));
   }
   for (const item of feed) {
     const id = String(item?.id || '');
     const iso = byId.get(id);
-    if (iso) item.createdAt = iso;
+    if (!iso) continue;
+    const isBoard =
+      id.startsWith('crm-weekly-top-') ||
+      id.startsWith('crm-monthly-top-') ||
+      id.startsWith('crm-month-milestone-');
+    if (isBoard && item.createdAt) {
+      const canon = new Date(item.createdAt).getTime();
+      const db = new Date(iso).getTime();
+      if (Number.isFinite(canon) && Number.isFinite(db) && canon >= db) continue;
+    }
+    item.createdAt = iso;
   }
 }
 
@@ -758,11 +798,6 @@ export async function ensureCrmFeedAnnouncementTimestamp(
   await ensureHallwaySchema();
   const timestampText = crmFeedTimestampText(item);
   const [rows] = await pool.query<any[]>('SELECT created_at FROM announcements WHERE id = ?', [item.id]);
-  if (rows.length > 0 && rows[0].created_at) {
-    await syncCrmRecognitionTimestampText(pool, item.id, timestampText);
-    return new Date(rows[0].created_at).toISOString();
-  }
-
   const kind = String(item.registerKind || item.type || '').toLowerCase();
   const id = String(item.id || '');
   const isPeriod =
@@ -772,6 +807,19 @@ export async function ensureCrmFeedAnnouncementTimestamp(
     id.startsWith('crm-weekly-top-') ||
     id.startsWith('crm-monthly-top-') ||
     id.startsWith('crm-month-milestone-');
+
+  if (rows.length > 0 && rows[0].created_at) {
+    await syncCrmRecognitionTimestampText(pool, item.id, timestampText);
+    const persisted = createdAtIsoFromDbValue(rows[0].created_at);
+    if (isPeriod && item.createdAt) {
+      const canon = new Date(item.createdAt).getTime();
+      const db = new Date(persisted).getTime();
+      if (Number.isFinite(canon) && Number.isFinite(db) && canon >= db) {
+        return item.createdAt;
+      }
+    }
+    return persisted;
+  }
 
   let insertAt = new Date();
   if (isPeriod && item.createdAt) {
@@ -799,7 +847,7 @@ export async function ensureCrmFeedAnnouncementTimestamp(
 
   const [after] = await pool.query<any[]>('SELECT created_at FROM announcements WHERE id = ?', [item.id]);
   if (after.length > 0 && after[0].created_at) {
-    return new Date(after[0].created_at).toISOString();
+    return createdAtIsoFromDbValue(after[0].created_at);
   }
   return insertAt.toISOString();
 }

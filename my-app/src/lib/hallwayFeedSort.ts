@@ -1,0 +1,85 @@
+import type { FeedPost } from '../types/index';
+
+/** Hallway feed order = first-seen time in IST (announcements.created_at). */
+export function hallwayCreatedAtMs(post: { createdAt?: string | Date | null; id?: string }): number {
+  const raw = post?.createdAt;
+  if (raw) {
+    if (raw instanceof Date) {
+      const t = raw.getTime();
+      if (Number.isFinite(t)) return t;
+    }
+    const s = String(raw).trim();
+    if (s) {
+      if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
+        const t = new Date(s.replace(' ', 'T') + '+05:30').getTime();
+        if (Number.isFinite(t)) return t;
+      }
+      const t = new Date(s).getTime();
+      if (Number.isFinite(t)) return t;
+    }
+  }
+  const id = String(post?.id || '');
+  if (id.startsWith('post-')) {
+    const num = Number(id.replace('post-', ''));
+    if (Number.isFinite(num)) return num;
+  }
+  return 0;
+}
+
+/** Newest first; ties broken by id (desc). */
+export function compareFeedPostsNewestFirst(a: FeedPost, b: FeedPost): number {
+  const diff = hallwayCreatedAtMs(b) - hallwayCreatedAtMs(a);
+  if (diff !== 0) return diff;
+  return String(b.id).localeCompare(String(a.id));
+}
+
+export function sortFeedPostsNewestFirst<T extends FeedPost>(posts: T[]): T[] {
+  return [...posts].sort(compareFeedPostsNewestFirst);
+}
+
+export function isBoardPeriodCardId(id?: string): boolean {
+  const s = String(id || '');
+  return (
+    s.startsWith('crm-weekly-top-') ||
+    s.startsWith('crm-monthly-top-') ||
+    s.startsWith('crm-month-milestone-')
+  );
+}
+
+/** Board cards (week/month/milestone) sort by canonical publish time, not early DB inserts. */
+export function hallwayFeedMergedCreatedAt(
+  id: string,
+  synthetic?: string | null,
+  db?: string | null,
+  local?: string | null
+): string | undefined {
+  if (isBoardPeriodCardId(id) && synthetic) {
+    const c = new Date(synthetic).getTime();
+    if (Number.isFinite(c)) {
+      const d = db ? new Date(db).getTime() : NaN;
+      const l = local ? new Date(local).getTime() : NaN;
+      const bestPersisted = Math.max(
+        Number.isFinite(d) ? d : 0,
+        Number.isFinite(l) ? l : 0
+      );
+      if (c >= bestPersisted) return synthetic;
+    }
+  }
+  return db ?? local ?? synthetic ?? undefined;
+}
+
+export function createdAtIsoFromDbValue(raw: Date | string | null | undefined): string {
+  if (raw == null) return new Date().toISOString();
+  if (raw instanceof Date) {
+    const t = raw.getTime();
+    if (Number.isFinite(t)) return raw.toISOString();
+  }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
+    const t = new Date(s.replace(' ', 'T') + '+05:30');
+    if (!Number.isNaN(t.getTime())) return t.toISOString();
+  }
+  const t = new Date(s);
+  if (!Number.isNaN(t.getTime())) return t.toISOString();
+  return new Date().toISOString();
+}

@@ -463,3 +463,37 @@ export async function loadThisMonthBookingDeals(
   const { dateFrom, dateTo } = istCalendarMonthBounds(now);
   return loadBookingDealsForDateRange(dateFrom, dateTo);
 }
+
+/** Best-effort refresh of archived Hallway booking cards not in the current month window. */
+export async function loadBookingsByIds(bookingIds: string[]): Promise<HallwayMonthBookingDeal[]> {
+  const ids = bookingIds
+    .map((x) => Number(String(x || '').replace(/^crm-booking-/, '')))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (ids.length === 0) return [];
+
+  const pool = getPool();
+  const crmDb = process.env.CRM_DB_NAME || 'CRM';
+  const placeholders = ids.map(() => '?').join(',');
+  const [rows]: any = await pool.query(
+    `
+    SELECT
+      id, lead_id, lead_type, customer_name, submitted_by_name, quote_amount, amount_received,
+      listing_type, booking_status, booking_done_date, ten_percent_paid_date,
+      token_taken_date, token_paid_date, booking_date, created_at
+    FROM ${crmDb}.booking_token_record
+    WHERE id IN (${placeholders})
+      AND LOWER(TRIM(listing_type)) = 'booking'
+      AND LOWER(TRIM(COALESCE(booking_status, ''))) NOT IN ('cancelled', 'canceled')
+    `,
+    ids
+  );
+
+  const rowList = Array.isArray(rows) ? rows : [];
+  const assigneeMap = await resolveBookingAssigneeMap(rowList, crmDb);
+  const out: HallwayMonthBookingDeal[] = [];
+  for (const r of rowList) {
+    const mapped = mapRow(r, null, null, bookingAssignForRow(r, assigneeMap));
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}

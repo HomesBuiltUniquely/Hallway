@@ -1,11 +1,15 @@
 import { FeedPost } from '../types/index';
 import { formatPersonName, istYmd } from './hallwayDisplay';
-import { resolveMonthlyPerformerContext } from './hallwayMonthlyPerformer';
+import {
+  isVisibleMonthlyTopPerformerCardId,
+  resolveMonthlyPerformerContext,
+} from './hallwayMonthlyPerformer';
 import {
   isVisibleWeeklyTopPerformerCardId,
   resolveWeeklyPerformerContext,
 } from './hallwayWeeklyPerformer';
 import { coalesceAnnouncementFeed } from './hallwayFeedCoalesce';
+import { hallwayFeedMergedCreatedAt, sortFeedPostsNewestFirst } from './hallwayFeedSort';
 import {
   HallwayFeedItem,
   HallwayTargetCard,
@@ -383,7 +387,10 @@ export function generateCrmAnnouncements({
     const preserved = existingPostsMap.get(item.id);
     return {
       ...item,
-      createdAt: preserved?.createdAt || item.createdAt,
+      createdAt:
+        hallwayFeedMergedCreatedAt(item.id, item.createdAt, undefined, preserved?.createdAt) ??
+        item.createdAt ??
+        preserved?.createdAt,
     };
   });
   const coalescedFeed = coalesceAnnouncementFeed(itemsForCoalesce, new Date()).items;
@@ -403,6 +410,12 @@ export function generateCrmAnnouncements({
     if (
       (item.registerKind === 'weekly' || String(item.id).startsWith('crm-weekly-top-')) &&
       !isVisibleWeeklyTopPerformerCardId(item.id)
+    ) {
+      continue;
+    }
+    if (
+      (item.registerKind === 'monthly' || String(item.id).startsWith('crm-monthly-top-')) &&
+      !isVisibleMonthlyTopPerformerCardId(item.id)
     ) {
       continue;
     }
@@ -461,7 +474,10 @@ export function generateCrmAnnouncements({
       iconEmoji: type === 'performer' ? '🏅' : type === 'quota' ? '🎯' : '💰',
       title: normalizedTitle,
       timestamp: item.timestamp || 'Recent',
-      createdAt: preserved?.createdAt || item.createdAt,
+      createdAt:
+        hallwayFeedMergedCreatedAt(item.id, item.createdAt, undefined, preserved?.createdAt) ??
+        item.createdAt ??
+        preserved?.createdAt,
       author: {
         name: rep,
         avatar: preserved?.author?.avatar || '',
@@ -494,6 +510,7 @@ export function generateCrmAnnouncements({
         timestamp: keep.timestamp?.startsWith('Week of')
           ? keep.timestamp
           : `Week of ${weeklyCtx.label}`,
+        createdAt: weeklyCtx.cardCreatedAtIso,
       });
     }
     posts.length = 0;
@@ -522,10 +539,14 @@ export function generateCrmAnnouncements({
         timestamp: keepMonthly.timestamp?.startsWith('Month of')
           ? keepMonthly.timestamp
           : `Month of ${monthlyCtx.monthLabel}`,
+        createdAt: monthlyCtx.cardCreatedAtIso,
       });
     }
     if (keepMilestone) {
-      deduped.push(keepMilestone);
+      deduped.push({
+        ...keepMilestone,
+        createdAt: monthlyCtx.milestoneCreatedAtIso,
+      });
     }
     posts.length = 0;
     posts.push(...deduped);
@@ -533,15 +554,7 @@ export function generateCrmAnnouncements({
     for (const p of posts) seenIds.add(p.id);
   }
 
-  posts.sort((a, b) => {
-    const tA = new Date(a.createdAt || 0).getTime();
-    const tB = new Date(b.createdAt || 0).getTime();
-    const safeA = Number.isFinite(tA) ? tA : 0;
-    const safeB = Number.isFinite(tB) ? tB : 0;
-    if (safeB !== safeA) return safeB - safeA;
-    return String(b.id).localeCompare(String(a.id));
-  });
-  return posts;
+  return sortFeedPostsNewestFirst(posts);
 }
 
 /**

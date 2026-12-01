@@ -85,6 +85,13 @@ export function formatScoredWeekLabel(mondayYmd: string, sundayYmd: string): str
   return `${sd} ${MONTH_NAMES[sm - 1]} – ${ed} ${MONTH_NAMES[em - 1]}`;
 }
 
+/** Weekly top performer card publishes 10:00 IST each Monday (start of display week). */
+export const WEEKLY_PERFORMER_PUBLISH_HOUR_IST = 10;
+
+export function weeklyTopPerformerPublishAtIso(displayMondayYmd: string): string {
+  return `${displayMondayYmd}T${String(WEEKLY_PERFORMER_PUBLISH_HOUR_IST).padStart(2, '0')}:00:00+05:30`;
+}
+
 export function resolveWeeklyPerformerContext(now = new Date()): WeeklyPerformerContext {
   const displayBounds = displayWeekBounds(now);
   const scoringBounds = scoringWeekBounds(now);
@@ -94,7 +101,7 @@ export function resolveWeeklyPerformerContext(now = new Date()): WeeklyPerformer
     scoringBounds,
     cardId: weeklyPerformerCardId(scoringBounds.mondayYmd),
     label,
-    cardCreatedAtIso: `${scoringBounds.sundayYmd}T23:59:00+05:30`,
+    cardCreatedAtIso: weeklyTopPerformerPublishAtIso(displayBounds.mondayYmd),
   };
 }
 
@@ -113,15 +120,20 @@ export function isWeeklyPerformerProgramScoringWeek(scoringMondayYmd: string): b
   return Boolean(scoringMondayYmd && scoringMondayYmd >= WEEKLY_PERFORMER_PROGRAM_START_MONDAY_YMD);
 }
 
-/** Publish the Top Performer card only for scoring weeks on/after program start (not retro weeks). */
+/** Publish after 10:00 IST Monday for eligible scoring weeks (not retro weeks). */
 export function shouldPublishWeeklyTopPerformerCard(now = new Date()): boolean {
-  const { scoringBounds } = resolveWeeklyPerformerContext(now);
-  return isWeeklyPerformerProgramScoringWeek(scoringBounds.mondayYmd);
+  const ctx = resolveWeeklyPerformerContext(now);
+  if (!isWeeklyPerformerProgramScoringWeek(ctx.scoringBounds.mondayYmd)) return false;
+  const publishMs = new Date(weeklyTopPerformerPublishAtIso(ctx.displayBounds.mondayYmd)).getTime();
+  return Number.isFinite(publishMs) && now.getTime() >= publishMs;
 }
 
-export function isVisibleWeeklyTopPerformerCardId(id: string): boolean {
+export function isVisibleWeeklyTopPerformerCardId(id: string, now = new Date()): boolean {
   if (!String(id || '').startsWith('crm-weekly-top-')) return true;
   const monday = weeklyPerformerScoringMondayFromCardId(id);
   if (!monday) return false;
-  return isWeeklyPerformerProgramScoringWeek(monday);
+  if (!isWeeklyPerformerProgramScoringWeek(monday)) return false;
+  const { cardId } = resolveWeeklyPerformerContext(now);
+  if (id !== cardId) return false;
+  return shouldPublishWeeklyTopPerformerCard(now);
 }
