@@ -68,17 +68,33 @@ export function hallwayFeedMergedCreatedAt(
   return db ?? local ?? synthetic ?? undefined;
 }
 
+/**
+ * Convert hallway MySQL DATETIME → ISO.
+ * Product convention: naive DATETIME is Asia/Kolkata wall-clock (not UTC).
+ * Prefer dateStrings from the pool; if a Date sneaks through, still emit ISO.
+ */
 export function createdAtIsoFromDbValue(raw: Date | string | null | undefined): string {
-  if (raw == null) return new Date().toISOString();
+  if (raw == null || raw === '') return new Date().toISOString();
+
   if (raw instanceof Date) {
     const t = raw.getTime();
     if (Number.isFinite(t)) return raw.toISOString();
+    return new Date().toISOString();
   }
+
   const s = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
-    const t = new Date(s.replace(' ', 'T') + '+05:30');
+  // Already ISO / offset-aware
+  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+    const aware = new Date(s);
+    if (!Number.isNaN(aware.getTime())) return aware.toISOString();
+  }
+
+  const wall = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  if (wall) {
+    const t = new Date(`${wall[1]}T${wall[2]}+05:30`);
     if (!Number.isNaN(t.getTime())) return t.toISOString();
   }
+
   const t = new Date(s);
   if (!Number.isNaN(t.getTime())) return t.toISOString();
   return new Date().toISOString();

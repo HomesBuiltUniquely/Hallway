@@ -14,6 +14,9 @@ const DB_CONFIG = {
   queueLimit: 0,
   connectTimeout: 15000,
   ssl: undefined,
+  // Hallway DATETIME columns are IST wall-clock. Avoid driver TZ inventing "Just now".
+  timezone: '+05:30',
+  dateStrings: true,
 };
 
 // Global pool to avoid exhaustion in Next.js hot reload
@@ -21,16 +24,18 @@ declare global {
   // eslint-disable-next-line no-var
   var _hallwayDbPool: Pool | undefined;
   // eslint-disable-next-line no-var
-  var _hallwayDbHost: string | undefined;
+  var _hallwayDbPoolKey: string | undefined;
 }
 
 export function getPool(): Pool {
   const currentHost = process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com';
-  if (!global._hallwayDbPool || global._hallwayDbHost !== currentHost) {
+  // Include IST timezone + dateStrings so hot-reload picks up DATETIME parsing fixes.
+  const poolKey = `${currentHost}|ist+05:30|dateStrings`;
+  if (!global._hallwayDbPool || global._hallwayDbPoolKey !== poolKey) {
     if (global._hallwayDbPool) {
       global._hallwayDbPool.end().catch(() => {});
     }
-    global._hallwayDbHost = currentHost;
+    global._hallwayDbPoolKey = poolKey;
     global._hallwayDbPool = mysql.createPool(DB_CONFIG);
   }
   return global._hallwayDbPool;
@@ -958,15 +963,25 @@ export async function addComment(
   const pool = getPool();
   await ensureAnnouncementExists(pool, announcementId, postMetadata);
 
-  const { resolveAuthorRoleForPersistence } = await import('./hallwayUserRole');
+  const { resolveHallwayUserRole, resolveAuthorRoleForPersistence } = await import(
+    './hallwayUserRole'
+  );
   const emailHint = handle.includes('@') ? handle : undefined;
-  const resolved = await resolveAuthorRoleForPersistence({
+  const identity = await resolveHallwayUserRole({
     email: emailHint,
     handle,
     name,
-    clientRole: commentData.authorRole,
   });
+  const resolved = identity
+    ? { roleDisplay: identity.roleDisplay, source: identity.source }
+    : await resolveAuthorRoleForPersistence({
+        email: emailHint,
+        handle,
+        name,
+        clientRole: commentData.authorRole,
+      });
   const authorRole = resolved.roleDisplay;
+  const authorName = identity?.displayName || name;
 
   // Relative time comes from created_at only (no timestamp_text / author_avatar columns).
   await pool.query(
@@ -977,7 +992,7 @@ export async function addComment(
     [
       commentId,
       announcementId,
-      name,
+      authorName,
       handle,
       authorRole,
       commentData.content.trim(),
@@ -1152,7 +1167,8 @@ async function enrichAnnouncementsEngagementFromDesign(announcements: any[]) {
       });
       if (prof?.avatarUrl) c.authorAvatar = prof.avatarUrl;
       c.authorRole = effectiveEngagementRole(c.authorRole, prof);
-      if (prof?.name && !c.authorName) c.authorName = prof.name;
+      // Same person must look the same on comments + reactions — DesignMod name wins.
+      if (prof?.name) c.authorName = prof.name;
     }
 
     const rx = post.reactions || {};
@@ -1179,7 +1195,7 @@ async function enrichAnnouncementsEngagementFromDesign(announcements: any[]) {
       const stored = byUserRole[key];
       const resolved = effectiveEngagementRole(stored, prof);
       if (resolved) byUserRole[key] = resolved;
-      if (prof?.name && !byUserName[key]) byUserName[key] = prof.name;
+      if (prof?.name) byUserName[key] = prof.name;
     }
     rx.byUserRole = byUserRole;
     rx.byUserName = byUserName;
@@ -1209,14 +1225,24 @@ async function syncAnnouncementReactionRow(
     return;
   }
 
-  const { resolveAuthorRoleForPersistence } = await import('./hallwayUserRole');
-  const name = String(meta?.authorName || '').trim();
+  const { resolveHallwayUserRole, resolveAuthorRoleForPersistence } = await import(
+    './hallwayUserRole'
+  );
+  const clientName = String(meta?.authorName || '').trim();
   const email = key.includes('@') ? key : undefined;
-  const resolved = await resolveAuthorRoleForPersistence({
+  const identity = await resolveHallwayUserRole({
     email,
     handle: key,
-    name: name || undefined,
+    name: clientName || undefined,
   });
+  const resolved = identity
+    ? { roleDisplay: identity.roleDisplay, source: identity.source }
+    : await resolveAuthorRoleForPersistence({
+        email,
+        handle: key,
+        name: clientName || undefined,
+      });
+  const authorName = identity?.displayName || clientName || null;
   const now = new Date();
 
   await pool.query(
@@ -1228,7 +1254,7 @@ async function syncAnnouncementReactionRow(
       author_role = VALUES(author_role),
       reaction_type = VALUES(reaction_type),
       updated_at = VALUES(updated_at)`,
-    [announcementId, key, name || null, resolved.roleDisplay, reactionType, now, now]
+    [announcementId, key, authorName, resolved.roleDisplay, reactionType, now, now]
   );
 }
 
@@ -1311,7 +1337,17 @@ export async function toggleReaction(
   }
 
   const reactionRows = await loadAnnouncementReactionRows(announcementId, pool);
-  const hydrated = hydrateReactionsFromRows(persisted, reactionRows);
+  let hydrated = hydrateReactionsFromRows(persisted, reactionRows);
+
+  // Attach DesignMod name/avatar the same way feed reads do (parity with comments).
+  try {
+    const [enriched] = await enrichAnnouncementsEngagementFromDesign([
+      { reactions: hydrated, comments: [] },
+    ]);
+    if (enriched?.reactions) hydrated = enriched.reactions;
+  } catch (err) {
+    console.warn('[toggleReaction] design enrich failed:', err);
+  }
 
   // Mirror to JSON after MySQL success
   try {

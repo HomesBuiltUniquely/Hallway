@@ -175,6 +175,7 @@ export async function resolveHallwayUserRole(input: {
           roleRaw: role,
           roleDisplay: displayFromRaw(role),
           source: 'crm_users',
+          displayName: String(u.full_name || '').trim() || undefined,
         };
       }
     }
@@ -205,6 +206,7 @@ export async function resolveHallwayUserRole(input: {
         roleRaw: role,
         roleDisplay: displayFromRaw(role),
         source: 'crm_users',
+        displayName: String(crmUsers[0].full_name || '').trim() || undefined,
       };
     }
   } catch (err) {

@@ -59,8 +59,14 @@ export function formatRelativeTime(dateInput?: string | Date | null): string {
   }
 
   const diffMs = Date.now() - date.getTime();
-  if (diffMs < 0 || diffMs < 45_000) return 'Just now';
-  const diffMinutes = Math.floor(diffMs / 60_000);
+  // Tiny clock skew → Just now. Large "future" usually means a TZ mis-parse; still show relative from abs.
+  if (diffMs < 0) {
+    if (diffMs > -120_000) return 'Just now';
+    // Fall through using absolute age so "Just now" is not sticky for hours.
+  }
+  const ageMs = Math.abs(diffMs);
+  if (ageMs < 45_000) return 'Just now';
+  const diffMinutes = Math.floor(ageMs / 60_000);
   if (diffMinutes < 60) return `${diffMinutes}m ago`;
   const diffHours = Math.floor(diffMinutes / 60);
   if (diffHours < 24 && itemYmd === istYmd()) return `${diffHours}h ago`;

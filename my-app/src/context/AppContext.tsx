@@ -159,6 +159,15 @@ function mergeReactions(serverReactions?: any, localReactions?: any, userKey?: s
       ...(localReactions?.byUserRole || {}),
       ...(serverReactions?.byUserRole || {}),
     },
+    // DesignMod name/photo — server wins so reactions match comments after refresh.
+    byUserName: {
+      ...(localReactions?.byUserName || {}),
+      ...(serverReactions?.byUserName || {}),
+    },
+    byUserAvatar: {
+      ...(localReactions?.byUserAvatar || {}),
+      ...(serverReactions?.byUserAvatar || {}),
+    },
   };
   const fromUsers = reconcileCountsFromByUser(merged.byUser);
   for (const k of reactionKeys) {
@@ -167,9 +176,9 @@ function mergeReactions(serverReactions?: any, localReactions?: any, userKey?: s
     const mapN = fromUsers[k] || 0;
     merged[k] = Math.max(serverN, localN, mapN);
   }
-  // Drop at/role entries for viewers no longer in byUser
-  for (const mapKey of ['byUserAt', 'byUserRole'] as const) {
-    for (const vk of Object.keys(merged[mapKey])) {
+  // Drop metadata for viewers no longer in byUser
+  for (const mapKey of ['byUserAt', 'byUserRole', 'byUserName', 'byUserAvatar'] as const) {
+    for (const vk of Object.keys(merged[mapKey] || {})) {
       if (!merged.byUser[vk]) delete merged[mapKey][vk];
     }
   }
@@ -1488,21 +1497,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const byUser: Record<string, string> = { ...(prev.byUser || {}) };
       const byUserAt: Record<string, string> = { ...(prev.byUserAt || {}) };
       const byUserRole: Record<string, string> = { ...(prev.byUserRole || {}) };
+      const byUserName: Record<string, string> = { ...(prev.byUserName || {}) };
+      const byUserAvatar: Record<string, string> = { ...(prev.byUserAvatar || {}) };
       const current = viewerKey && byUser[viewerKey] ? byUser[viewerKey] : null;
       if (current === reactionType) {
         if (viewerKey) {
           delete byUser[viewerKey];
           delete byUserAt[viewerKey];
           delete byUserRole[viewerKey];
+          delete byUserName[viewerKey];
+          delete byUserAvatar[viewerKey];
         }
       } else if (viewerKey) {
         byUser[viewerKey] = reactionType;
         if (!byUserAt[viewerKey]) byUserAt[viewerKey] = new Date().toISOString();
         const roleLabel = formatJobRole(currentUser?.role) || currentUser?.role || 'Team member';
         byUserRole[viewerKey] = roleLabel;
+        if (currentUser?.name) byUserName[viewerKey] = currentUser.name;
+        if (currentUser?.avatar) byUserAvatar[viewerKey] = currentUser.avatar;
       }
       const fromUsers = reconcileCountsFromByUser(byUser);
-      const next: any = { byUser, byUserAt, byUserRole };
+      const next: any = { byUser, byUserAt, byUserRole, byUserName, byUserAvatar };
       for (const k of reactionCountKeys) {
         const orphan = Number(prev[k]) || 0;
         const fromMap = fromUsers[k] || 0;
@@ -1556,6 +1571,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 data.reactions.byUserRole && typeof data.reactions.byUserRole === 'object'
                   ? { ...data.reactions.byUserRole }
                   : { ...(post.reactions?.byUserRole || {}) },
+              byUserName:
+                data.reactions.byUserName && typeof data.reactions.byUserName === 'object'
+                  ? { ...data.reactions.byUserName }
+                  : { ...(post.reactions?.byUserName || {}) },
+              byUserAvatar:
+                data.reactions.byUserAvatar && typeof data.reactions.byUserAvatar === 'object'
+                  ? { ...data.reactions.byUserAvatar }
+                  : { ...(post.reactions?.byUserAvatar || {}) },
             };
             for (const k of reactionCountKeys) {
               base[k] = Number(data.reactions[k]) || 0;

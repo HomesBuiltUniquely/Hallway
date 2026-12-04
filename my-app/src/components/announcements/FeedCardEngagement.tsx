@@ -58,16 +58,11 @@ function reactorProfile(
 
   const dbRole = byUserRole?.[key];
   const dbAvatar = byUserAvatar?.[key] || '';
-  const dbName = byUserName?.[key];
+  const dbName = byUserName?.[key] ? formatPersonName(byUserName[key]) : '';
 
-  if (key && key === viewerKey) {
-    return {
-      name: currentUser.name,
-      role: displayStoredRole(dbRole || currentUser.role),
-      avatar: dbAvatar || currentUser.avatar,
-    };
-  }
-
+  let commentName = '';
+  let commentAvatar = '';
+  let commentRole = '';
   const local = key.split('@')[0];
   for (const c of comments || []) {
     const handle = String(c.authorHandle || '').toLowerCase();
@@ -76,18 +71,19 @@ function reactorProfile(
       (handle && (handle === key || handle.split('@')[0] === local)) ||
       (local && nameKey.includes(local.replace(/[._-]/g, '')))
     ) {
-      return {
-        name: c.authorName,
-        role: displayStoredRole(dbRole || c.authorRole),
-        avatar: dbAvatar || c.authorAvatar,
-      };
+      commentName = c.authorName;
+      commentAvatar = c.authorAvatar || '';
+      commentRole = c.authorRole || '';
+      break;
     }
   }
 
+  // Same identity everywhere: DesignMod/DB name+photo first, then comment row, then session.
+  const isSelf = Boolean(key && key === viewerKey);
   return {
-    name: dbName ? formatPersonName(dbName) : formatPersonName(userKey),
-    role: displayStoredRole(dbRole),
-    avatar: dbAvatar,
+    name: dbName || commentName || (isSelf ? currentUser.name : formatPersonName(userKey)),
+    role: displayStoredRole(dbRole || commentRole || (isSelf ? currentUser.role : '')),
+    avatar: dbAvatar || commentAvatar || (isSelf ? currentUser.avatar : ''),
   };
 }
 

@@ -112,7 +112,9 @@ function hydrateReactionsFromRows(raw, rows) {
         .trim();
       if (!key) continue;
       byUser[key] = String(row.reaction_type || '').trim();
-      byUserAt[key] = createdAtIsoFromDbValue(row.created_at);
+      if (row.created_at != null && row.created_at !== '') {
+        byUserAt[key] = createdAtIsoFromDbValue(row.created_at);
+      }
       if (row.author_role) byUserRole[key] = String(row.author_role);
     }
     reactions.byUser = byUser;
