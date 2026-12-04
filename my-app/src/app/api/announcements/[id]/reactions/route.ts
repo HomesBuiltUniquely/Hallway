@@ -10,7 +10,7 @@ export async function POST(request: Request, context: RouteContext) {
   try {
     const { id } = await context.params;
     const body = await request.json();
-    const { reactionType, postMetadata, userKey, userId, userEmail } = body;
+    const { reactionType, postMetadata, userKey, userId, userEmail, authorName } = body;
 
     const ALLOWED_REACTIONS = [
       'thumbsUp', 'clap', 'heart', 'joy', 'surprised', 'pray',
@@ -21,7 +21,9 @@ export async function POST(request: Request, context: RouteContext) {
     }
 
     const viewerKey = String(userKey || userEmail || userId || '').trim() || null;
-    const reactions = await toggleReaction(id, reactionType, postMetadata, viewerKey);
+    const reactions = await toggleReaction(id, reactionType, postMetadata, viewerKey, {
+      authorName: authorName ? String(authorName) : null,
+    });
     if (!reactions) {
       return NextResponse.json({ error: 'Announcement not found' }, { status: 404 });
     }

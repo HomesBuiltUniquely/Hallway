@@ -83,6 +83,7 @@ function isLegacyCrmAnnouncement(post: { id?: string; title?: string; content?: 
 }
 import { isDesignRole, isSuperAdmin } from '../lib/permissions';
 import { getPersonalizedActions } from '../lib/hallwayPersonalization';
+import { formatJobRole } from '../lib/hallwayAuthorRole';
 
 function reactionViewerKey(user?: { email?: string; id?: string | number; name?: string } | null) {
   return String(user?.email || user?.id || user?.name || '')
@@ -150,6 +151,14 @@ function mergeReactions(serverReactions?: any, localReactions?: any, userKey?: s
       ...(serverReactions?.byUser || {}),
       ...(localReactions?.byUser || {}),
     },
+    byUserAt: {
+      ...(localReactions?.byUserAt || {}),
+      ...(serverReactions?.byUserAt || {}),
+    },
+    byUserRole: {
+      ...(localReactions?.byUserRole || {}),
+      ...(serverReactions?.byUserRole || {}),
+    },
   };
   const fromUsers = reconcileCountsFromByUser(merged.byUser);
   for (const k of reactionKeys) {
@@ -157,6 +166,12 @@ function mergeReactions(serverReactions?: any, localReactions?: any, userKey?: s
     const localN = Number(localReactions?.[k]) || 0;
     const mapN = fromUsers[k] || 0;
     merged[k] = Math.max(serverN, localN, mapN);
+  }
+  // Drop at/role entries for viewers no longer in byUser
+  for (const mapKey of ['byUserAt', 'byUserRole'] as const) {
+    for (const vk of Object.keys(merged[mapKey])) {
+      if (!merged.byUser[vk]) delete merged[mapKey][vk];
+    }
   }
   return withViewerReactionFlags(merged, userKey);
 }
@@ -1471,14 +1486,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (post.id !== postId) return post;
       const prev = (post.reactions || {}) as any;
       const byUser: Record<string, string> = { ...(prev.byUser || {}) };
+      const byUserAt: Record<string, string> = { ...(prev.byUserAt || {}) };
+      const byUserRole: Record<string, string> = { ...(prev.byUserRole || {}) };
       const current = viewerKey && byUser[viewerKey] ? byUser[viewerKey] : null;
       if (current === reactionType) {
-        if (viewerKey) delete byUser[viewerKey];
+        if (viewerKey) {
+          delete byUser[viewerKey];
+          delete byUserAt[viewerKey];
+          delete byUserRole[viewerKey];
+        }
       } else if (viewerKey) {
         byUser[viewerKey] = reactionType;
+        if (!byUserAt[viewerKey]) byUserAt[viewerKey] = new Date().toISOString();
+        const roleLabel = formatJobRole(currentUser?.role) || currentUser?.role || 'Team member';
+        byUserRole[viewerKey] = roleLabel;
       }
       const fromUsers = reconcileCountsFromByUser(byUser);
-      const next: any = { byUser };
+      const next: any = { byUser, byUserAt, byUserRole };
       for (const k of reactionCountKeys) {
         const orphan = Number(prev[k]) || 0;
         const fromMap = fromUsers[k] || 0;
@@ -1499,6 +1523,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           reactionType,
           userKey: viewerKey,
           userEmail: currentUser?.email,
+          authorName: currentUser?.name,
           postMetadata: targetPost
             ? {
                 title: targetPost.title,
@@ -1523,6 +1548,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               byUser: data.reactions.byUser && typeof data.reactions.byUser === 'object'
                 ? { ...data.reactions.byUser }
                 : {},
+              byUserAt:
+                data.reactions.byUserAt && typeof data.reactions.byUserAt === 'object'
+                  ? { ...data.reactions.byUserAt }
+                  : { ...(post.reactions?.byUserAt || {}) },
+              byUserRole:
+                data.reactions.byUserRole && typeof data.reactions.byUserRole === 'object'
+                  ? { ...data.reactions.byUserRole }
+                  : { ...(post.reactions?.byUserRole || {}) },
             };
             for (const k of reactionCountKeys) {
               base[k] = Number(data.reactions[k]) || 0;
@@ -1584,9 +1617,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const targetPost =
       feedPosts.find((p) => p.id === postId) || announcementPosts.find((p) => p.id === postId);
     const authorName = customAuthor?.name || currentUser.name;
-    const authorRole = customAuthor?.role || currentUser.role;
+    const authorRole =
+      formatJobRole(customAuthor?.role || currentUser.role) ||
+      customAuthor?.role ||
+      currentUser.role ||
+      'Team member';
     const authorAvatar = customAuthor?.avatar || currentUser.avatar;
-    const authorHandle = customAuthor?.handle || authorName.toLowerCase().replace(/\s+/g, '.');
+    const authorHandle =
+      customAuthor?.handle ||
+      String(currentUser?.email || '').trim() ||
+      authorName.toLowerCase().replace(/\s+/g, '.');
 
     const newComment = {
       id: 'comm-' + Date.now(),

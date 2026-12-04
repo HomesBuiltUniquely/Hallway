@@ -71,6 +71,7 @@ type Props = {
   /** Extra identity keys (email, username, user id, display name) so one receipt covers all modules. */
   viewerAliases?: string[];
   viewerName: string;
+  viewerRole?: string;
   placement: 'center' | 'corner';
   celebrationSurface?: 'hallway' | 'crm' | 'design';
   enabled?: boolean;

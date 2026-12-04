@@ -89,6 +89,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         viewerKey={celebrationViewerKey}
         viewerAliases={celebrationAliases}
         viewerName={currentUser.name || 'Hub member'}
+        viewerRole={currentUser.role || ''}
       />
     </div>
   );

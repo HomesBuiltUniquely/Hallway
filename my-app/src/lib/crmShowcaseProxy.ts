@@ -10,8 +10,13 @@ import { formatPersonName } from './hallwayDisplay';
 
 const DEFAULT_CRM = 'https://hows.hubinterior.com';
 const UPSTREAM_MS = 60_000;
-const LOGIN_MS = 2_000;
+/** Hallway roster / records can be slow on cold CRM (~30s). */
+const HALLWAY_UPSTREAM_MS = 90_000;
+const LOGIN_MS = 12_000;
 const CACHE_TTL_MS = 60_000;
+/** After a failed background refresh, serve stale and do not hammer CRM again. */
+const REVALIDATE_FAIL_COOLDOWN_MS = 5 * 60_000;
+const UPSTREAM_MAX_IN_FLIGHT = 4;
 
 const CACHE_DIR = path.join(process.cwd(), '.cache');
 const DISK_CACHE_FILE = path.join(CACHE_DIR, 'crm_showcase_cache.json');

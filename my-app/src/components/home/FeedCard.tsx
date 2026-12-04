@@ -7,6 +7,7 @@ import { useApp } from '../../context/AppContext';
 import { formatRelativeTime, formatCommentTime, cleanPostContent } from '../../lib/hallwayDisplay';
 import { canDeleteAnnouncement, canDeleteComment } from '../../lib/permissions';
 import UserAvatar from '../common/UserAvatar';
+import { formatJobRole, isGenericAuthorRole } from '../../lib/hallwayAuthorRole';
 
 const WHATSAPP_EMOJIS = [
   { key: 'thumbsUp', emoji: '👍', label: 'Like' },

@@ -67,6 +67,14 @@ export const DEFAULT_REACTIONS: Record<string, any> = {
   userRocket: false,
   /** Map of viewer key → reaction type (per-user WhatsApp semantics) */
   byUser: {} as Record<string, string>,
+  /** viewer_key → ISO created_at (hydrated from announcement_reactions; not persisted in JSON) */
+  byUserAt: {} as Record<string, string>,
+  /** viewer_key → display role (hydrated from announcement_reactions; not persisted in JSON) */
+  byUserRole: {} as Record<string, string>,
+  /** viewer_key → display name (from announcement_reactions.author_name) */
+  byUserName: {} as Record<string, string>,
+  /** viewer_key → profile photo URL (hydrated from DesignMod.users at read time) */
+  byUserAvatar: {} as Record<string, string>,
 };
 
 const REACTION_COUNT_KEYS = [
@@ -110,6 +118,7 @@ export function reactionsForPersistence(reactions: any) {
     const fromUsers = fromMap[k] || 0;
     stored[k] = Object.keys(byUser).length > 0 ? Math.max(legacy, fromUsers) : legacy;
   }
+  // byUserAt / byUserRole live in announcement_reactions, never in JSON blob.
   return stored;
 }
 
@@ -246,10 +255,8 @@ export async function ensureHallwaySchema(): Promise<void> {
         announcement_id VARCHAR(191) NOT NULL,
         author_name VARCHAR(255) NULL,
         author_handle VARCHAR(255) NULL,
-        author_avatar TEXT NULL,
         author_role VARCHAR(255) NULL,
         content MEDIUMTEXT NOT NULL,
-        timestamp_text VARCHAR(128) NULL,
         likes INT NOT NULL DEFAULT 0,
         user_liked TINYINT(1) NOT NULL DEFAULT 0,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -310,6 +317,34 @@ export async function ensureHallwaySchema(): Promise<void> {
     } catch {
       /* column exists */
     }
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS announcement_reactions (
+        announcement_id VARCHAR(191) NOT NULL,
+        viewer_key VARCHAR(255) NOT NULL,
+        author_name VARCHAR(255) NULL,
+        author_role VARCHAR(255) NULL,
+        reaction_type VARCHAR(32) NOT NULL,
+        created_at DATETIME NULL,
+        updated_at DATETIME NOT NULL,
+        PRIMARY KEY (announcement_id, viewer_key),
+        INDEX idx_reactions_announcement (announcement_id),
+        INDEX idx_reactions_created (created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    try {
+      // Legacy JSON reactions had no timestamp — NULL means "unknown", hide relative time in UI.
+      await pool.query(`ALTER TABLE announcement_reactions MODIFY created_at DATETIME NULL`);
+    } catch {
+      /* already nullable */
+    }
+    // Drop unused legacy comment columns (time = created_at; avatar = initials in UI).
+    for (const col of ['author_avatar', 'timestamp_text'] as const) {
+      try {
+        await pool.query(`ALTER TABLE comments DROP COLUMN ${col}`);
+      } catch {
+        /* already dropped */
+      }
+    }
   await migrateCelebrationMilestones(pool);
   })().catch((err) => {
     _schemaReady = null;
@@ -321,6 +356,28 @@ export async function ensureHallwaySchema(): Promise<void> {
 // ==========================================
 // Database / Persistent CRUD Operations
 // ==========================================
+
+/** Comments: time from created_at; avatar filled later from DesignMod.profileImage (read-time). */
+function mapCommentRow(c: any) {
+  const createdAt = c.created_at
+    ? createdAtIsoFromDbValue(c.created_at)
+    : c.createdAt
+      ? String(c.createdAt)
+      : new Date().toISOString();
+  return {
+    id: c.id,
+    authorName: c.author_name ?? c.authorName,
+    authorHandle: c.author_handle ?? c.authorHandle,
+    authorAvatar: '',
+    authorRole: c.author_role || c.authorRole || 'Team member',
+    content: c.content,
+    timestamp: '',
+    createdAt,
+    likes: c.likes || 0,
+    userLiked: Boolean(c.user_liked ?? c.userLiked),
+  };
+}
+
 
 export async function getAnnouncements() {
   try {
@@ -358,7 +415,8 @@ export async function getAnnouncements() {
         quotaProgress = typeof row.quota_progress === 'string' ? JSON.parse(row.quota_progress) : row.quota_progress;
       }
 
-      const reactions = parseReactions(row.reactions);
+      const reactionRows = await loadAnnouncementReactionRows(row.id, pool);
+      const reactions = hydrateReactionsFromRows(row.reactions, reactionRows);
 
       announcements.push({
         id: row.id,
@@ -377,30 +435,11 @@ export async function getAnnouncements() {
         reactions,
         commentsCount: comments.length,
         department: row.department || 'Sales',
-        comments: comments.map((c) => {
-          const createdAt = c.created_at
-            ? new Date(c.created_at).toISOString()
-            : new Date().toISOString();
-          const frozen = String(c.timestamp_text || '').trim();
-          const useFrozen =
-            frozen && !/^just\s*now$/i.test(frozen) ? frozen : '';
-          return {
-            id: c.id,
-            authorName: c.author_name,
-            authorHandle: c.author_handle,
-            authorAvatar: c.author_avatar || '',
-            authorRole: c.author_role || 'Team Member',
-            content: c.content,
-            timestamp: useFrozen,
-            createdAt,
-            likes: c.likes || 0,
-            userLiked: Boolean(c.user_liked),
-          };
-        }),
+        comments: comments.map(mapCommentRow),
       });
     }
 
-    return announcements;
+    return await enrichAnnouncementsEngagementFromDesign(announcements);
   } catch (err: any) {
     console.warn('MySQL read error, using persistent JSON storage fallback:', err?.message || err);
   }
@@ -440,46 +479,31 @@ export async function getAnnouncementById(id: string) {
         quotaProgress = typeof row.quota_progress === 'string' ? JSON.parse(row.quota_progress) : row.quota_progress;
       }
 
-      const reactions = parseReactions(row.reactions);
+      const reactionRows = await loadAnnouncementReactionRows(row.id, pool);
+      const reactions = hydrateReactionsFromRows(row.reactions, reactionRows);
 
-      return {
-        id: row.id,
-        type: row.type || 'announcement',
-        categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
-        title: row.title,
-        timestamp: row.timestamp_text || 'Just Now',
-        createdAt: createdAtIsoFromDbValue(row.created_at),
-        author: {
-          name: row.author_name || 'Leadership',
-          avatar: row.author_avatar || '',
-          team: row.author_team || `${row.department || 'Sales'} Hub`,
+      const [enriched] = await enrichAnnouncementsEngagementFromDesign([
+        {
+          id: row.id,
+          type: row.type || 'announcement',
+          categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
+          title: row.title,
+          timestamp: row.timestamp_text || 'Just Now',
+          createdAt: createdAtIsoFromDbValue(row.created_at),
+          author: {
+            name: row.author_name || 'Leadership',
+            avatar: row.author_avatar || '',
+            team: row.author_team || `${row.department || 'Sales'} Hub`,
+          },
+          content: row.content,
+          quotaProgress,
+          reactions,
+          commentsCount: comments.length,
+          department: row.department || 'Sales',
+          comments: comments.map(mapCommentRow),
         },
-        content: row.content,
-        quotaProgress,
-        reactions,
-        commentsCount: comments.length,
-        department: row.department || 'Sales',
-        comments: comments.map((c) => {
-          const createdAt = c.created_at
-            ? new Date(c.created_at).toISOString()
-            : new Date().toISOString();
-          const frozen = String(c.timestamp_text || '').trim();
-          const useFrozen =
-            frozen && !/^just\s*now$/i.test(frozen) ? frozen : '';
-          return {
-            id: c.id,
-            authorName: c.author_name,
-            authorHandle: c.author_handle,
-            authorAvatar: c.author_avatar || '',
-            authorRole: c.author_role || 'Team Member',
-            content: c.content,
-            timestamp: useFrozen,
-            createdAt,
-            likes: c.likes || 0,
-            userLiked: Boolean(c.user_liked),
-          };
-        }),
-      };
+      ]);
+      return enriched;
     }
   } catch (err: any) {
     console.warn('MySQL getById error, using JSON fallback:', err?.message || err);
@@ -934,22 +958,29 @@ export async function addComment(
   const pool = getPool();
   await ensureAnnouncementExists(pool, announcementId, postMetadata);
 
-  // Keep timestamp_text empty — UI always derives relative time from created_at
-  // (storing "Just now" permanently made celebration comments look brand-new forever).
+  const { resolveAuthorRoleForPersistence } = await import('./hallwayUserRole');
+  const emailHint = handle.includes('@') ? handle : undefined;
+  const resolved = await resolveAuthorRoleForPersistence({
+    email: emailHint,
+    handle,
+    name,
+    clientRole: commentData.authorRole,
+  });
+  const authorRole = resolved.roleDisplay;
+
+  // Relative time comes from created_at only (no timestamp_text / author_avatar columns).
   await pool.query(
     `INSERT INTO comments (
-      id, announcement_id, author_name, author_handle, author_avatar,
-      author_role, content, timestamp_text, likes, user_liked, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, announcement_id, author_name, author_handle,
+      author_role, content, likes, user_liked, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       commentId,
       announcementId,
       name,
       handle,
-      commentData.authorAvatar || '',
-      commentData.authorRole || 'CRM Lead',
+      authorRole,
       commentData.content.trim(),
-      '',
       0,
       0,
       now,
@@ -977,8 +1008,8 @@ export async function addComment(
       id: commentId,
       authorName: name,
       authorHandle: handle,
-      authorAvatar: commentData.authorAvatar || '',
-      authorRole: commentData.authorRole || 'CRM Lead',
+      authorAvatar: '',
+      authorRole,
       content: commentData.content.trim(),
       timestamp: '',
       createdAt: nowIso,
@@ -1004,12 +1035,201 @@ export function withViewerReactionFlags(raw: any, userKey?: string | null) {
   const byUser =
     reactions.byUser && typeof reactions.byUser === 'object' ? reactions.byUser : {};
   reactions.byUser = byUser;
+  if (raw?.byUserAt && typeof raw.byUserAt === 'object') {
+    reactions.byUserAt = { ...raw.byUserAt };
+  }
+  if (raw?.byUserRole && typeof raw.byUserRole === 'object') {
+    reactions.byUserRole = { ...raw.byUserRole };
+  }
   const key = (userKey || '').toLowerCase().trim();
   const mine = key && byUser[key] ? String(byUser[key]) : null;
   for (const k of REACTION_COUNT_KEYS) {
     reactions[userReactionKey(k)] = mine === k;
   }
   return reactions;
+}
+
+export type AnnouncementReactionRow = {
+  announcement_id: string;
+  viewer_key: string;
+  author_name: string | null;
+  author_role: string | null;
+  reaction_type: string;
+  created_at: Date | string | null;
+  updated_at: Date | string;
+};
+
+export async function loadAnnouncementReactionRows(
+  announcementId: string,
+  pool = getPool()
+): Promise<AnnouncementReactionRow[]> {
+  try {
+    const [rows] = await pool.query<any[]>(
+      `SELECT announcement_id, viewer_key, author_name, author_role, reaction_type, created_at, updated_at
+       FROM announcement_reactions WHERE announcement_id = ?`,
+      [announcementId]
+    );
+    return Array.isArray(rows) ? rows : [];
+  } catch (err: any) {
+    // Table may not exist yet on first boot before ensureHallwaySchema.
+    console.warn('[loadAnnouncementReactionRows]', err?.message || err);
+    return [];
+  }
+}
+
+/** Merge normalized reaction rows into the in-memory reactions object for the feed UI. */
+export function hydrateReactionsFromRows(raw: any, rows: AnnouncementReactionRow[]) {
+  const reactions = parseReactions(raw);
+  const byUserAt: Record<string, string> = {};
+  const byUserRole: Record<string, string> = {};
+  const byUserName: Record<string, string> = {};
+  if (rows.length > 0) {
+    const byUser: Record<string, string> = { ...(reactions.byUser || {}) };
+    for (const row of rows) {
+      const key = String(row.viewer_key || '')
+        .toLowerCase()
+        .trim();
+      if (!key) continue;
+      byUser[key] = String(row.reaction_type || '').trim();
+      // NULL created_at = legacy / unknown — do not invent "now" (createdAtIsoFromDbValue does that).
+      if (row.created_at != null && row.created_at !== '') {
+        const iso = createdAtIsoFromDbValue(row.created_at);
+        if (iso) byUserAt[key] = iso;
+      }
+      if (row.author_role) byUserRole[key] = String(row.author_role);
+      if (row.author_name) byUserName[key] = String(row.author_name);
+    }
+    reactions.byUser = byUser;
+    const reconciled = reconcileReactionCountsFromByUser(byUser);
+    for (const k of REACTION_COUNT_KEYS) {
+      const orphan = Number(reactions[k]) || 0;
+      reactions[k] = Math.max(orphan, reconciled[k] || 0);
+    }
+  }
+  reactions.byUserAt = byUserAt;
+  reactions.byUserRole = byUserRole;
+  reactions.byUserName = byUserName;
+  return reactions;
+}
+
+async function enrichAnnouncementsEngagementFromDesign(announcements: any[]) {
+  if (!announcements.length) return announcements;
+  const {
+    loadDesignModProfilesBatch,
+    pickDesignProfile,
+    effectiveEngagementRole,
+  } = await import('./hallwayDesignProfile');
+
+  const emails: string[] = [];
+  const names: string[] = [];
+  for (const post of announcements) {
+    for (const c of post.comments || []) {
+      const handle = String(c.authorHandle || '').trim().toLowerCase();
+      if (handle.includes('@')) emails.push(handle);
+      if (c.authorName) names.push(String(c.authorName));
+    }
+    const rx = post.reactions || {};
+    const byUser = rx.byUser && typeof rx.byUser === 'object' ? rx.byUser : {};
+    const byUserName =
+      rx.byUserName && typeof rx.byUserName === 'object' ? rx.byUserName : {};
+    for (const key of Object.keys(byUser)) {
+      if (key.includes('@')) emails.push(key);
+      const nm = byUserName[key];
+      if (nm) names.push(String(nm));
+    }
+  }
+
+  const lookup = await loadDesignModProfilesBatch({ emails, names });
+  const byUserAvatar: Record<string, string> = {};
+
+  for (const post of announcements) {
+    for (const c of post.comments || []) {
+      const handle = String(c.authorHandle || '').trim().toLowerCase();
+      const prof = pickDesignProfile(lookup, {
+        email: handle.includes('@') ? handle : undefined,
+        handle,
+        name: c.authorName,
+      });
+      if (prof?.avatarUrl) c.authorAvatar = prof.avatarUrl;
+      c.authorRole = effectiveEngagementRole(c.authorRole, prof);
+      if (prof?.name && !c.authorName) c.authorName = prof.name;
+    }
+
+    const rx = post.reactions || {};
+    if (!rx.byUserAvatar || typeof rx.byUserAvatar !== 'object') {
+      rx.byUserAvatar = {};
+    }
+    const byUser = rx.byUser && typeof rx.byUser === 'object' ? rx.byUser : {};
+    const byUserRole =
+      rx.byUserRole && typeof rx.byUserRole === 'object' ? rx.byUserRole : {};
+    const byUserName =
+      rx.byUserName && typeof rx.byUserName === 'object' ? rx.byUserName : {};
+
+    for (const key of Object.keys(byUser)) {
+      const nm = byUserName[key];
+      const prof = pickDesignProfile(lookup, {
+        email: key.includes('@') ? key : undefined,
+        handle: key,
+        name: nm,
+      });
+      if (prof?.avatarUrl) {
+        rx.byUserAvatar[key] = prof.avatarUrl;
+        byUserAvatar[key] = prof.avatarUrl;
+      }
+      const stored = byUserRole[key];
+      const resolved = effectiveEngagementRole(stored, prof);
+      if (resolved) byUserRole[key] = resolved;
+      if (prof?.name && !byUserName[key]) byUserName[key] = prof.name;
+    }
+    rx.byUserRole = byUserRole;
+    rx.byUserName = byUserName;
+    post.reactions = rx;
+  }
+
+  return announcements;
+}
+
+async function syncAnnouncementReactionRow(
+  pool: Pool,
+  announcementId: string,
+  viewerKey: string,
+  reactionType: string | null,
+  meta?: { authorName?: string | null }
+) {
+  const key = String(viewerKey || '')
+    .toLowerCase()
+    .trim();
+  if (!key) return;
+
+  if (!reactionType) {
+    await pool.query(
+      'DELETE FROM announcement_reactions WHERE announcement_id = ? AND viewer_key = ?',
+      [announcementId, key]
+    );
+    return;
+  }
+
+  const { resolveAuthorRoleForPersistence } = await import('./hallwayUserRole');
+  const name = String(meta?.authorName || '').trim();
+  const email = key.includes('@') ? key : undefined;
+  const resolved = await resolveAuthorRoleForPersistence({
+    email,
+    handle: key,
+    name: name || undefined,
+  });
+  const now = new Date();
+
+  await pool.query(
+    `INSERT INTO announcement_reactions (
+      announcement_id, viewer_key, author_name, author_role, reaction_type, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON DUPLICATE KEY UPDATE
+      author_name = COALESCE(VALUES(author_name), author_name),
+      author_role = VALUES(author_role),
+      reaction_type = VALUES(reaction_type),
+      updated_at = VALUES(updated_at)`,
+    [announcementId, key, name || null, resolved.roleDisplay, reactionType, now, now]
+  );
 }
 
 /**
@@ -1031,12 +1251,10 @@ export function applyWhatsAppReaction(raw: any, reactionType: string, userKey?: 
   }
 
   reactions.byUser = byUser;
+  // byUser is source of truth once any named reactor exists (avoids stale clap after switch to fire).
   const reconciled = reconcileReactionCountsFromByUser(byUser);
   for (const k of REACTION_COUNT_KEYS) {
-    const orphan = Number(reactions[k]) || 0;
-    const fromUsers = reconciled[k] || 0;
-    reactions[k] =
-      Object.keys(byUser).length > 0 ? Math.max(orphan, fromUsers) : orphan;
+    reactions[k] = reconciled[k] || 0;
   }
 
   return withViewerReactionFlags(reactions, key);
@@ -1046,9 +1264,11 @@ export async function toggleReaction(
   announcementId: string,
   reactionType: string,
   postMetadata?: any,
-  userKey?: string | null
+  userKey?: string | null,
+  meta?: { authorName?: string | null }
 ) {
   const pool = getPool();
+  await ensureHallwaySchema();
   await ensureAnnouncementExists(pool, announcementId, postMetadata);
 
   const [rows] = await pool.query<any[]>('SELECT reactions FROM announcements WHERE id = ?', [
@@ -1058,12 +1278,40 @@ export async function toggleReaction(
     throw new Error('Announcement not found in hallway_db');
   }
 
-  const updatedReactions = applyWhatsAppReaction(rows[0].reactions, reactionType, userKey);
+  const key = String(userKey || '')
+    .toLowerCase()
+    .trim();
+  const prevParsed = parseReactions(rows[0].reactions);
+  const prevByUser =
+    prevParsed.byUser && typeof prevParsed.byUser === 'object'
+      ? (prevParsed.byUser as Record<string, string>)
+      : {};
+  const prevType = key && prevByUser[key] ? prevByUser[key] : null;
+
+  const updatedReactions = applyWhatsAppReaction(prevParsed, reactionType, userKey);
   const persisted = reactionsForPersistence(updatedReactions);
   await pool.query('UPDATE announcements SET reactions = ? WHERE id = ?', [
     JSON.stringify(persisted),
     announcementId,
   ]);
+
+  const nextType =
+    key && updatedReactions.byUser && updatedReactions.byUser[key]
+      ? String(updatedReactions.byUser[key])
+      : null;
+
+  try {
+    if (!nextType) {
+      await syncAnnouncementReactionRow(pool, announcementId, key, null);
+    } else if (nextType !== prevType || !prevType) {
+      await syncAnnouncementReactionRow(pool, announcementId, key, nextType, meta);
+    }
+  } catch (err) {
+    console.error('announcement_reactions sync error in toggleReaction:', err);
+  }
+
+  const reactionRows = await loadAnnouncementReactionRows(announcementId, pool);
+  const hydrated = hydrateReactionsFromRows(persisted, reactionRows);
 
   // Mirror to JSON after MySQL success
   try {
@@ -1078,7 +1326,7 @@ export async function toggleReaction(
     console.error('JSON sync error in toggleReaction:', err);
   }
 
-  return withViewerReactionFlags(persisted, userKey);
+  return withViewerReactionFlags(hydrated, userKey);
 }
 
 export async function toggleCommentLike(announcementId: string, commentId: string) {
@@ -1098,17 +1346,7 @@ export async function toggleCommentLike(announcementId: string, commentId: strin
       const [updated] = await pool.query<any[]>('SELECT * FROM comments WHERE id = ?', [commentId]);
       const c = updated[0];
 
-      return {
-        id: c.id,
-        authorName: c.author_name,
-        authorHandle: c.author_handle,
-        authorAvatar: c.author_avatar,
-        authorRole: c.author_role,
-        content: c.content,
-        timestamp: c.timestamp_text,
-        likes: c.likes,
-        userLiked: Boolean(c.user_liked),
-      };
+      return mapCommentRow(c);
     }
   } catch (err: any) {
     console.error('MySQL error in toggleCommentLike:', err?.message || err);

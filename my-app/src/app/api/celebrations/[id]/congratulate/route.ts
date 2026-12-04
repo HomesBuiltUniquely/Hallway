@@ -29,6 +29,7 @@ export async function POST(request: Request, context: RouteContext) {
   const viewers = [body?.viewerKey, ...aliasList].filter(Boolean) as string[];
   const viewer = normalizeViewerKey(String(viewers[0] || ''));
   const authorName = String(body?.authorName || 'Hub member').trim() || 'Hub member';
+  const authorRole = String(body?.authorRole || '').trim();
   if (!viewer) {
     return NextResponse.json({ error: 'viewerKey is required' }, { status: 400, headers });
   }
@@ -51,9 +52,15 @@ export async function POST(request: Request, context: RouteContext) {
   );
   if (!already?.[0]?.congratulated_at) {
     const label = typeLabel(String(event.celebration_type || ''));
+    // addComment resolves author_role from CRM.users / DesignMod.users server-side.
     await addComment(
       String(event.announcement_id),
-      { content: 'Congratulations', authorName, authorRole: 'Hub' },
+      {
+        content: 'Congratulations',
+        authorName,
+        authorHandle: viewer.includes('@') ? viewer : undefined,
+        authorRole,
+      },
       {
         type: 'booking',
         title: `${label} — ${event.salesperson_name}`,

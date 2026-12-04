@@ -68,6 +68,16 @@ export interface FeedPost {
     userParty?: boolean;
     userHundred?: boolean;
     userRocket?: boolean;
+    /** viewer key → reaction type */
+    byUser?: Record<string, string>;
+    /** viewer key → ISO when they first reacted (from announcement_reactions) */
+    byUserAt?: Record<string, string>;
+    /** viewer key → display role (from announcement_reactions / CRM) */
+    byUserRole?: Record<string, string>;
+    /** viewer key → author display name (announcement_reactions.author_name) */
+    byUserName?: Record<string, string>;
+    /** viewer key → profile photo (DesignMod.users.profileImage, read-time only) */
+    byUserAvatar?: Record<string, string>;
     [key: string]: any;
   };
   commentsCount: number;
