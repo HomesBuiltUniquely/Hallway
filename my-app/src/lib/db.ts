@@ -1,7 +1,7 @@
 import mysql, { Pool } from 'mysql2/promise';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createdAtIsoFromDbValue } from './hallwayFeedSort';
+import { createdAtIsoFromDbValue, formatIstMysqlDatetime } from './hallwayFeedSort';
 
 const DB_CONFIG = {
   host: process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com',
@@ -37,6 +37,9 @@ export function getPool(): Pool {
     }
     global._hallwayDbPoolKey = poolKey;
     global._hallwayDbPool = mysql.createPool(DB_CONFIG);
+    global._hallwayDbPool.on('connection', (conn) => {
+      conn.query("SET time_zone = '+05:30'");
+    });
   }
   return global._hallwayDbPool;
 }
@@ -548,8 +551,8 @@ export async function createAnnouncement(data: CreateAnnouncementInput) {
   const department = data.department || 'Sales';
   const reactions = { ...DEFAULT_REACTIONS };
   const quotaProgressJson = data.quotaProgress ? JSON.stringify(data.quotaProgress) : null;
-  const now = new Date();
-  const nowIso = now.toISOString();
+  const nowMysql = formatIstMysqlDatetime();
+  const nowIso = createdAtIsoFromDbValue(nowMysql);
 
   try {
     const pool = getPool();
@@ -574,7 +577,7 @@ export async function createAnnouncement(data: CreateAnnouncementInput) {
         JSON.stringify(reactions),
         0,
         department,
-        now,
+        nowMysql,
       ]
     );
 
@@ -654,12 +657,8 @@ export async function ensureAnnouncementExists(
     const content = defaults?.content || 'Live event synced from CRM.';
     const department = defaults?.department || 'Sales';
     const quotaProgressJson = defaults?.quotaProgress ? JSON.stringify(defaults.quotaProgress) : null;
-    const insertAt = (() => {
-      if (!defaults?.createdAt) return new Date();
-      const parsed =
-        defaults.createdAt instanceof Date ? defaults.createdAt : new Date(defaults.createdAt);
-      return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-    })();
+    // Always IST wall-clock string — Vercel UTC Date objects used to stamp wrong am clocks.
+    const insertAt = formatIstMysqlDatetime(defaults?.createdAt ?? new Date());
     const timestampText = String(defaults?.timestampText || 'Live').trim() || 'Live';
 
     await pool.query(
@@ -850,7 +849,7 @@ export async function ensureCrmFeedAnnouncementTimestamp(
     return persisted;
   }
 
-  let insertAt = new Date();
+  let insertAt: Date | string = new Date();
   if (isPeriod && item.createdAt) {
     const parsed = new Date(item.createdAt);
     if (!Number.isNaN(parsed.getTime())) insertAt = parsed;
@@ -878,7 +877,7 @@ export async function ensureCrmFeedAnnouncementTimestamp(
   if (after.length > 0 && after[0].created_at) {
     return createdAtIsoFromDbValue(after[0].created_at);
   }
-  return insertAt.toISOString();
+  return createdAtIsoFromDbValue(formatIstMysqlDatetime(insertAt));
 }
 
 export function ensureJsonAnnouncement(
@@ -954,8 +953,8 @@ export async function addComment(
   const commentId = 'comm-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
   const name = commentData.authorName || 'Ranjith';
   const handle = commentData.authorHandle || name.toLowerCase().replace(/\s+/g, '.');
-  const now = new Date();
-  const nowIso = now.toISOString();
+  const nowMysql = formatIstMysqlDatetime();
+  const nowIso = createdAtIsoFromDbValue(nowMysql);
 
   let createdComment: any = null;
   let announcementResult: any = null;
@@ -998,7 +997,7 @@ export async function addComment(
       commentData.content.trim(),
       0,
       0,
-      now,
+      nowMysql,
     ]
   );
 
@@ -1243,7 +1242,7 @@ async function syncAnnouncementReactionRow(
         name: clientName || undefined,
       });
   const authorName = identity?.displayName || clientName || null;
-  const now = new Date();
+  const nowMysql = formatIstMysqlDatetime();
 
   await pool.query(
     `INSERT INTO announcement_reactions (
@@ -1254,7 +1253,7 @@ async function syncAnnouncementReactionRow(
       author_role = VALUES(author_role),
       reaction_type = VALUES(reaction_type),
       updated_at = VALUES(updated_at)`,
-    [announcementId, key, authorName, resolved.roleDisplay, reactionType, now, now]
+    [announcementId, key, authorName, resolved.roleDisplay, reactionType, nowMysql, nowMysql]
   );
 }
 

@@ -69,6 +69,33 @@ export function hallwayFeedMergedCreatedAt(
 }
 
 /**
+ * Format an instant as Hallway MySQL DATETIME (Asia/Kolkata wall-clock).
+ * Always pass this string to INSERT/UPDATE — never rely on the driver TZ for Date objects.
+ */
+export function formatIstMysqlDatetime(input?: Date | string | number | null): string {
+  const d =
+    input == null
+      ? new Date()
+      : input instanceof Date
+        ? input
+        : new Date(input);
+  const when = Number.isNaN(d.getTime()) ? new Date() : d;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(when);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value || '00';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
+}
+
+/**
  * Convert hallway MySQL DATETIME → ISO.
  * Product convention: naive DATETIME is Asia/Kolkata wall-clock (not UTC).
  * Prefer dateStrings from the pool; if a Date sneaks through, still emit ISO.
