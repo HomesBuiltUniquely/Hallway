@@ -6,7 +6,6 @@ import { FeedPost } from '../../types/index';
 import { useApp } from '../../context/AppContext';
 import {
   cleanPostContent,
-  formatIstClockTime,
   formatRelativeTime,
   getYesterdayYmd,
   istYmd,
@@ -138,13 +137,6 @@ function TitleBoost({ kind }: { kind: CardKind }) {
   );
 }
 
-function hallwayDayLabel(dateInput?: string | Date | null): string {
-  if (!dateInput) return formatRelativeTime(dateInput);
-  const when = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-  if (Number.isNaN(when.getTime())) return formatRelativeTime(dateInput);
-  return formatRecognitionDayLabel(istYmd(when));
-}
-
 function formatRecognitionDayLabel(ymd: string): string {
   if (ymd === istYmd()) return 'Today';
   if (ymd === getYesterdayYmd()) return 'Yesterday';
@@ -157,17 +149,59 @@ function formatRecognitionDayLabel(ymd: string): string {
   });
 }
 
+/** CRM booking recognition day (YYYY-MM-DD) from timestamp_text — not Hallway ingest time. */
+function bookingRecognitionYmd(post: FeedPost): string {
+  const ts = String(post.timestamp || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(ts)) return ts.slice(0, 10);
+  if (post.createdAt) {
+    const when = new Date(post.createdAt);
+    if (!Number.isNaN(when.getTime())) return istYmd(when);
+  }
+  return '';
+}
+
+function bookingRecognitionInstant(post: FeedPost): string | null {
+  const ymd = bookingRecognitionYmd(post);
+  if (!ymd) return post.createdAt || null;
+  // Recognition is date-only in CRM; noon IST avoids “Just now” / wrong clock lies.
+  return `${ymd}T12:00:00+05:30`;
+}
+
+function hallwayDayLabel(dateInput?: string | Date | null): string {
+  if (!dateInput) return formatRelativeTime(dateInput);
+  const when = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+  if (Number.isNaN(when.getTime())) return formatRelativeTime(dateInput);
+  return formatRecognitionDayLabel(istYmd(when));
+}
+
 function cardTime(post: FeedPost): string {
   if (post.id.startsWith('crm-weekly-top-')) {
     const ts = String(post.timestamp || '').trim();
     if (ts) return ts;
     return 'Weekly';
   }
-  if (post.id.startsWith('crm-monthly-top-') || post.id.startsWith('crm-month-milestone-')) return 'This month';
+  if (post.id.startsWith('crm-monthly-top-') || post.id.startsWith('crm-month-milestone-')) {
+    return 'This month';
+  }
   if (post.id.startsWith('crm-booking-')) {
+    const ymd = bookingRecognitionYmd(post);
+    if (ymd) return formatRecognitionDayLabel(ymd);
     return hallwayDayLabel(post.createdAt);
   }
   return formatRelativeTime(post.createdAt || post.timestamp);
+}
+
+/** Footer: relative age from real event time — never Hallway first-seen clock (9:54 am lies). */
+function footerRelativeTime(post: FeedPost): string | null {
+  if (post.id.startsWith('crm-weekly-top-') || post.id.startsWith('crm-monthly-top-') || post.id.startsWith('crm-month-milestone-')) {
+    return null;
+  }
+  if (post.id.startsWith('crm-booking-')) {
+    const instant = bookingRecognitionInstant(post);
+    return instant ? formatRelativeTime(instant) : null;
+  }
+  if (!post.createdAt) return null;
+  return formatRelativeTime(post.createdAt);
 }
 
 export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
@@ -188,18 +222,21 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
 
   const relativeTime = useMemo(() => cardTime(post), [post]);
 
-  const footerClock = useMemo(() => formatIstClockTime(post.createdAt), [post.createdAt]);
+  const footerClock = useMemo(() => footerRelativeTime(post), [post]);
 
   const footerClockAria = useMemo(() => {
-    if (!post.createdAt) return undefined;
-    const when = new Date(post.createdAt);
+    const isBooking = post.id.startsWith('crm-booking-');
+    const instant = isBooking ? bookingRecognitionInstant(post) : post.createdAt;
+    if (!instant) return undefined;
+    const when = new Date(instant);
     if (Number.isNaN(when.getTime())) return undefined;
-    return when.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
-  }, [post.createdAt]);
+    return when.toLocaleString(
+      'en-IN',
+      isBooking
+        ? { timeZone: 'Asia/Kolkata', dateStyle: 'medium' }
+        : { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }
+    );
+  }, [post]);
 
   return (
     <article className="relative isolate w-full shrink-0 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-panel">
