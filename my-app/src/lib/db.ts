@@ -367,8 +367,8 @@ export async function ensureHallwaySchema(): Promise<void> {
 
 /** Comments: time from created_at; avatar filled later from DesignMod.profileImage (read-time). */
 function mapCommentRow(c: any) {
-  const createdAt = c.created_at
-    ? createdAtIsoFromDbValue(c.created_at)
+  const createdAt = c.created_at_wall || c.created_at
+    ? createdAtIsoFromDbValue(c.created_at_wall || c.created_at)
     : c.createdAt
       ? String(c.createdAt)
       : new Date().toISOString();
@@ -392,7 +392,10 @@ export async function getAnnouncements() {
     const pool = getPool();
     await ensureHallwaySchema();
     const [rows] = await pool.query<any[]>(
-      'SELECT * FROM announcements ORDER BY created_at DESC, id DESC'
+      `SELECT a.*,
+              DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+       FROM announcements a
+       ORDER BY a.created_at DESC, a.id DESC`
     );
 
     // If MySQL has 0 rows, auto-seed from JSON storage into MySQL
@@ -406,7 +409,10 @@ export async function getAnnouncements() {
         }
       }
       const [seededRows] = await pool.query<any[]>(
-        'SELECT * FROM announcements ORDER BY created_at DESC, id DESC'
+        `SELECT a.*,
+                DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+         FROM announcements a
+         ORDER BY a.created_at DESC, a.id DESC`
       );
       rows.push(...seededRows);
     }
@@ -414,7 +420,9 @@ export async function getAnnouncements() {
     const announcements = [];
     for (const row of rows) {
       const [comments] = await pool.query<any[]>(
-        'SELECT * FROM comments WHERE announcement_id = ? ORDER BY created_at DESC',
+        `SELECT c.*,
+                DATE_FORMAT(c.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+         FROM comments c WHERE c.announcement_id = ? ORDER BY c.created_at DESC`,
         [row.id]
       );
 
@@ -432,7 +440,7 @@ export async function getAnnouncements() {
         categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
         title: row.title,
         timestamp: row.timestamp_text || 'Just Now',
-        createdAt: createdAtIsoFromDbValue(row.created_at),
+        createdAt: createdAtIsoFromDbValue(row.created_at_wall || row.created_at),
         author: {
           name: row.author_name || 'Leadership',
           avatar: row.author_avatar || '',
@@ -474,11 +482,18 @@ export async function getAnnouncementById(id: string) {
   try {
     const pool = getPool();
     await ensureHallwaySchema();
-    const [rows] = await pool.query<any[]>('SELECT * FROM announcements WHERE id = ?', [id]);
+    const [rows] = await pool.query<any[]>(
+      `SELECT a.*,
+              DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+       FROM announcements a WHERE a.id = ?`,
+      [id]
+    );
     if (rows.length > 0) {
       const row = rows[0];
       const [comments] = await pool.query<any[]>(
-        'SELECT * FROM comments WHERE announcement_id = ? ORDER BY created_at DESC',
+        `SELECT c.*,
+                DATE_FORMAT(c.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+         FROM comments c WHERE c.announcement_id = ? ORDER BY c.created_at DESC`,
         [row.id]
       );
 
@@ -497,7 +512,7 @@ export async function getAnnouncementById(id: string) {
           categoryColor: row.category_color || CATEGORY_COLORS[row.type] || '#3B82F6',
           title: row.title,
           timestamp: row.timestamp_text || 'Just Now',
-          createdAt: createdAtIsoFromDbValue(row.created_at),
+          createdAt: createdAtIsoFromDbValue(row.created_at_wall || row.created_at),
           author: {
             name: row.author_name || 'Leadership',
             avatar: row.author_avatar || '',
@@ -783,13 +798,16 @@ export async function hydrateCrmFeedHallwayCreatedAt(
   if (ids.length === 0) return;
   const placeholders = ids.map(() => '?').join(',');
   const [rows] = await pool.query<any[]>(
-    `SELECT id, created_at FROM announcements WHERE id IN (${placeholders})`,
+    `SELECT id,
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall,
+            created_at
+     FROM announcements WHERE id IN (${placeholders})`,
     ids
   );
   const byId = new Map<string, string>();
   for (const r of rows) {
-    if (!r?.id || !r.created_at) continue;
-    byId.set(String(r.id), createdAtIsoFromDbValue(r.created_at));
+    if (!r?.id || !(r.created_at_wall || r.created_at)) continue;
+    byId.set(String(r.id), createdAtIsoFromDbValue(r.created_at_wall || r.created_at));
   }
   for (const item of feed) {
     const id = String(item?.id || '');
@@ -825,7 +843,12 @@ export async function ensureCrmFeedAnnouncementTimestamp(
 ): Promise<string> {
   await ensureHallwaySchema();
   const timestampText = crmFeedTimestampText(item);
-  const [rows] = await pool.query<any[]>('SELECT created_at FROM announcements WHERE id = ?', [item.id]);
+  const [rows] = await pool.query<any[]>(
+    `SELECT created_at,
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+     FROM announcements WHERE id = ?`,
+    [item.id]
+  );
   const kind = String(item.registerKind || item.type || '').toLowerCase();
   const id = String(item.id || '');
   const isPeriod =
@@ -836,9 +859,9 @@ export async function ensureCrmFeedAnnouncementTimestamp(
     id.startsWith('crm-monthly-top-') ||
     id.startsWith('crm-month-milestone-');
 
-  if (rows.length > 0 && rows[0].created_at) {
+  if (rows.length > 0 && (rows[0].created_at_wall || rows[0].created_at)) {
     await syncCrmRecognitionTimestampText(pool, item.id, timestampText);
-    const persisted = createdAtIsoFromDbValue(rows[0].created_at);
+    const persisted = createdAtIsoFromDbValue(rows[0].created_at_wall || rows[0].created_at);
     if (isPeriod && item.createdAt) {
       const canon = new Date(item.createdAt).getTime();
       const db = new Date(persisted).getTime();
@@ -873,9 +896,14 @@ export async function ensureCrmFeedAnnouncementTimestamp(
   });
   await syncCrmRecognitionTimestampText(pool, item.id, timestampText);
 
-  const [after] = await pool.query<any[]>('SELECT created_at FROM announcements WHERE id = ?', [item.id]);
-  if (after.length > 0 && after[0].created_at) {
-    return createdAtIsoFromDbValue(after[0].created_at);
+  const [after] = await pool.query<any[]>(
+    `SELECT created_at,
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+     FROM announcements WHERE id = ?`,
+    [item.id]
+  );
+  if (after.length > 0 && (after[0].created_at_wall || after[0].created_at)) {
+    return createdAtIsoFromDbValue(after[0].created_at_wall || after[0].created_at);
   }
   return createdAtIsoFromDbValue(formatIstMysqlDatetime(insertAt));
 }

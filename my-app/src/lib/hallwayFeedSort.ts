@@ -95,32 +95,54 @@ export function formatIstMysqlDatetime(input?: Date | string | number | null): s
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** Parse `YYYY-MM-DD HH:mm:ss` (or T) as Asia/Kolkata wall → ISO. */
+function istWallToIso(wall: string): string | null {
+  const m = String(wall)
+    .trim()
+    .match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  if (!m) return null;
+  const t = new Date(`${m[1]}T${m[2]}+05:30`);
+  if (Number.isNaN(t.getTime())) return null;
+  return t.toISOString();
+}
+
 /**
  * Convert hallway MySQL DATETIME → ISO.
- * Product convention: naive DATETIME is Asia/Kolkata wall-clock (not UTC).
- * Prefer dateStrings from the pool; if a Date sneaks through, still emit ISO.
+ * Product convention: naive DATETIME is Asia/Kolkata wall-clock (never UTC).
+ *
+ * Vercel runs in UTC: mysql2 Date objects put the wall into UTC fields, so
+ * `date.toISOString()` would show the clock +5:30 (16:58 → 10:28 pm). Always
+ * rebuild the wall string, then pin +05:30.
  */
 export function createdAtIsoFromDbValue(raw: Date | string | null | undefined): string {
   if (raw == null || raw === '') return new Date().toISOString();
 
   if (raw instanceof Date) {
-    const t = raw.getTime();
-    if (Number.isFinite(t)) return raw.toISOString();
-    return new Date().toISOString();
+    if (!Number.isFinite(raw.getTime())) return new Date().toISOString();
+    // Reconstruct the DATETIME wall the driver bound into this Date.
+    // On UTC hosts getUTC* === wall; on IST hosts get* === wall.
+    const hostIsUtc =
+      (process.env.TZ || '').toUpperCase() === 'UTC' ||
+      Intl.DateTimeFormat().resolvedOptions().timeZone === 'UTC';
+    const wall = hostIsUtc
+      ? `${raw.getUTCFullYear()}-${pad2(raw.getUTCMonth() + 1)}-${pad2(raw.getUTCDate())} ${pad2(raw.getUTCHours())}:${pad2(raw.getUTCMinutes())}:${pad2(raw.getUTCSeconds())}`
+      : `${raw.getFullYear()}-${pad2(raw.getMonth() + 1)}-${pad2(raw.getDate())} ${pad2(raw.getHours())}:${pad2(raw.getMinutes())}:${pad2(raw.getSeconds())}`;
+    return istWallToIso(wall) || raw.toISOString();
   }
 
   const s = String(raw).trim();
-  // Already ISO / offset-aware
-  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+  // Already ISO / offset-aware (from our own previous conversion)
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s) && (/[zZ]$/.test(s) || /[+-]\d{2}:\d{2}$/.test(s))) {
     const aware = new Date(s);
     if (!Number.isNaN(aware.getTime())) return aware.toISOString();
   }
 
-  const wall = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
-  if (wall) {
-    const t = new Date(`${wall[1]}T${wall[2]}+05:30`);
-    if (!Number.isNaN(t.getTime())) return t.toISOString();
-  }
+  const fromWall = istWallToIso(s);
+  if (fromWall) return fromWall;
 
   const t = new Date(s);
   if (!Number.isNaN(t.getTime())) return t.toISOString();

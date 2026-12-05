@@ -1,13 +1,16 @@
 import { NextResponse } from 'next/server';
 import { ensureCelebrationViewerBaselines } from '../../../../lib/celebrations';
 import { getPool } from '../../../../lib/db';
+import { isCrmLoginBlockedByInactive } from '../../../../lib/hallwayCrmLoginEligibility';
 import { resolveHallwayIdentity } from '../../../../lib/hallwayPortalResolve';
 import { isDesignRole } from '../../../../lib/permissions';
 import {
   LOGIN_BOTH_UNAVAILABLE,
+  LOGIN_CRM_ACCOUNT_INACTIVE,
   LOGIN_CRM_UNAVAILABLE,
   LOGIN_DESIGN_LIMITED_NOTICE,
   LOGIN_DESIGN_UNAVAILABLE,
+  LOGIN_ERROR_CODE_CRM_INACTIVE,
   LOGIN_GENERIC,
   LOGIN_INVALID_CREDENTIALS,
   LOGIN_REQUIRED_FIELDS,
@@ -366,6 +369,43 @@ async function tryCrmLoginOnce(username: string, password: string, email?: strin
   }
 }
 
+function crmInactiveResponse() {
+  return NextResponse.json(
+    {
+      ok: false,
+      message: LOGIN_CRM_ACCOUNT_INACTIVE,
+      errorCode: LOGIN_ERROR_CODE_CRM_INACTIVE,
+    },
+    { status: 403 }
+  );
+}
+
+async function inactiveLoginResponseIfBlocked(
+  identifier: string
+): Promise<ReturnType<typeof crmInactiveResponse> | null> {
+  const trimmed = String(identifier || '').trim();
+  if (!trimmed) return null;
+  const gate = await isCrmLoginBlockedByInactive(trimmed);
+  if (gate.blocked) return crmInactiveResponse();
+  return null;
+}
+
+async function invalidCredentialsUnlessInactive(
+  identifier: string,
+  extraKeys: Array<string | undefined | null> = []
+) {
+  const seen = new Set<string>();
+  const candidates = [identifier, ...extraKeys];
+  for (const key of candidates) {
+    const trimmed = String(key || '').trim();
+    if (!trimmed || seen.has(trimmed.toLowerCase())) continue;
+    seen.add(trimmed.toLowerCase());
+    const gate = await isCrmLoginBlockedByInactive(trimmed);
+    if (gate.blocked) return crmInactiveResponse();
+  }
+  return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
+}
+
 async function tryCrmLogin(identifier: string, password: string): Promise<AuthAttempt> {
   const email = identifier.includes('@') ? identifier : '';
   const local = identifier.includes('@') ? identifier.split('@')[0] : identifier;
@@ -392,14 +432,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, message: LOGIN_REQUIRED_FIELDS }, { status: 400 });
     }
 
+    const inactiveEarly = await inactiveLoginResponseIfBlocked(identifier);
+    if (inactiveEarly) return inactiveEarly;
+
     const emailGuess = identifier.includes('@') ? identifier : '';
     const usernameGuess = identifier.includes('@') ? identifier.split('@')[0] : identifier;
+    const nameGuess = identifier.includes('@') ? '' : identifier;
 
     const identity = await withTimeout(
       resolveHallwayIdentity({
         email: emailGuess,
         username: usernameGuess,
-        name: '',
+        name: nameGuess,
         roleHint: null,
       }),
       IDENTITY_TIMEOUT_MS,
@@ -457,7 +501,7 @@ export async function POST(request: Request) {
         resolveHallwayIdentity({
           email: design.user?.email || crm.user?.email || emailGuess,
           username: crm.user?.username || usernameGuess,
-          name: design.user?.name || crm.user?.name,
+          name: design.user?.name || crm.user?.name || nameGuess,
           roleHint: design.user?.role || crm.user?.role,
         }),
         IDENTITY_TIMEOUT_MS,
@@ -474,6 +518,11 @@ export async function POST(request: Request) {
       !isSalesFamilyRole(crm.user?.role);
 
     if (design.ok && design.sessionId && design.user) {
+      const inactiveDesign = await inactiveLoginResponseIfBlocked(
+        String(design.user.email || identifier)
+      );
+      if (inactiveDesign) return inactiveDesign;
+
       seedCelebrationBaseline([
         design.user.email,
         design.user.id,
@@ -495,6 +544,11 @@ export async function POST(request: Request) {
     }
 
     if (crm.ok && crm.token) {
+      const inactiveCrmSuccess = await inactiveLoginResponseIfBlocked(
+        String(crm.user?.email || identifier)
+      );
+      if (inactiveCrmSuccess) return inactiveCrmSuccess;
+
       if (isDesigner) {
         seedCelebrationBaseline([crm.user?.email, crm.user?.id, crm.user?.username, identifier]);
         return NextResponse.json({
@@ -542,18 +596,21 @@ export async function POST(request: Request) {
     // Failures — credentials first, then outage (never mask wrong password with 503)
     if (preferCrm || isSalesFamilyRole(resolvedIdentity?.role)) {
       if (crm.authFailed) {
-        return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
+        return await invalidCredentialsUnlessInactive(identifier, [crm.user?.email]);
       }
       if (crm.outage) {
         return NextResponse.json({ ok: false, message: LOGIN_CRM_UNAVAILABLE }, { status: 503 });
       }
-      return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
+      return await invalidCredentialsUnlessInactive(identifier, [crm.user?.email]);
     }
 
     if (isDesigner || preferDesign) {
       // Design portal: CRM 401/403 is expected — never treat it as “wrong password”.
       if (design.authFailed) {
-        return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
+        return await invalidCredentialsUnlessInactive(identifier, [
+          design.user?.email,
+          crm.user?.email,
+        ]);
       }
       if (design.outage && crm.outage) {
         console.warn('[hallway/login] Design + CRM outage', {
@@ -582,7 +639,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, message: LOGIN_DESIGN_UNAVAILABLE }, { status: 503 });
     }
     if (design.authFailed || crm.authFailed) {
-      return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
+      return await invalidCredentialsUnlessInactive(identifier, [
+        design.user?.email,
+        crm.user?.email,
+      ]);
     }
 
     return NextResponse.json(

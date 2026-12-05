@@ -2,6 +2,11 @@
 
 export const LOGIN_INVALID_CREDENTIALS = 'Email or password is incorrect.';
 
+export const LOGIN_ERROR_CODE_CRM_INACTIVE = 'CRM_ACCOUNT_INACTIVE';
+
+export const LOGIN_CRM_ACCOUNT_INACTIVE =
+  'Access denied — This account has been deactivated in CRM. Please contact your admin for assistance.';
+
 export const LOGIN_DESIGN_UNAVAILABLE =
   'Design Studio is temporarily unavailable. Please try again in a few minutes.';
 

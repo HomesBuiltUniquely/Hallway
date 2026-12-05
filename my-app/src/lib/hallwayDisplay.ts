@@ -34,7 +34,19 @@ export function getYesterdayYmd(): string {
 /** Footer clock on feed cards, e.g. `4:32 PM` in IST. */
 export function formatIstClockTime(dateInput?: string | Date | null): string | null {
   if (!dateInput) return null;
-  const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
+  let date: Date;
+  if (typeof dateInput === 'string') {
+    const s = dateInput.trim();
+    // Naive MySQL DATETIME / space-separated → Asia/Kolkata (never host-local/UTC).
+    const wall = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+    if (wall && !/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
+      date = new Date(`${wall[1]}T${wall[2]}+05:30`);
+    } else {
+      date = new Date(s);
+    }
+  } else {
+    date = dateInput;
+  }
   if (isNaN(date.getTime())) return null;
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',

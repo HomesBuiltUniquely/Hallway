@@ -20,7 +20,8 @@
     "test:design-actions": "node src/lib/designProjectTrackerActions.test.mjs",
     "test:design-registry": "node --experimental-strip-types src/lib/designActionsRegistry.test.mjs",
     "test:author-role": "node src/lib/hallwayAuthorRole.test.mjs",
-    "test:announcement-reactions": "node src/lib/announcementReactions.test.mjs"
+    "test:announcement-reactions": "node src/lib/announcementReactions.test.mjs",
+    "test:crm-login-eligibility": "node src/lib/hallwayCrmLoginEligibility.test.mjs"
   },
   "dependencies": {
     "canvas-confetti": "^1.9.4",
