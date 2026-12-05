@@ -54,4 +54,55 @@ function compareFeedPostsNewestFirst(a, b) {
   );
 }
 
+function istWallToOffsetIso(wall) {
+  const m = String(wall)
+    .trim()
+    .match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  if (!m) return null;
+  return `${m[1]}T${m[2]}+05:30`;
+}
+
+function createdAtIsoFromDbValue(raw) {
+  if (raw == null || raw === '') return istWallToOffsetIso('2026-12-04 00:00:00');
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+05:30$/.test(s)) return s;
+  const fromWall = istWallToOffsetIso(s);
+  if (fromWall) return fromWall;
+  return s;
+}
+
+function formatIstClockTime(dateInput) {
+  if (!dateInput) return null;
+  const s = String(dateInput).trim();
+  const wall = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+  let date;
+  if (wall) {
+    if (/\+05:30$/.test(s)) date = new Date(s);
+    else if (!/[zZ]$/i.test(s) && !/[+-]\d{2}:\d{2}$/.test(s)) {
+      date = new Date(`${wall[1]}T${wall[2]}+05:30`);
+    } else if (/[zZ]$/i.test(s)) {
+      date = new Date(`${wall[1]}T${wall[2]}+05:30`);
+    } else date = new Date(s);
+  } else date = new Date(s);
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
+}
+
+{
+  const iso = createdAtIsoFromDbValue('2026-12-04 16:58:03');
+  assert.equal(iso, '2026-12-04T16:58:03+05:30');
+  const clock = formatIstClockTime(iso);
+  assert.match(clock.toLowerCase(), /4:58\s*pm/);
+}
+
+{
+  // Legacy bad Zulu (IST wall stuffed as UTC) must still show 4:58 pm
+  const clock = formatIstClockTime('2026-12-04T16:58:03.000Z');
+  assert.match(clock.toLowerCase(), /4:58\s*pm/);
+}
+
 console.log('hallwayFeedSort.test.mjs: ok');

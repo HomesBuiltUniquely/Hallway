@@ -257,3 +257,43 @@ export function isSalesPortalUser(
   return r.includes('SALES') || r.includes('CRM') || r.includes('PRESALES');
 }
 
+/**
+ * App switcher dual access (CRM + Design): only cross-module leaders.
+ * Design leads / territory managers who login via Design must NOT see CRM.
+ */
+export function canAccessBothAppModules(
+  user?: { role?: string; name?: string; email?: string } | null
+): boolean {
+  if (!user) return false;
+  const role = (user.role || '').toUpperCase().replace(/[\s-]+/g, '_');
+  const name = (user.name || '').toLowerCase().trim();
+  const email = (user.email || '').toLowerCase().trim();
+  if (role === 'SUPER_ADMIN') return true;
+  if (name.includes('ranjith') || email.includes('ranjith')) return true;
+  if (name.includes('susmita') || email.includes('susmita')) return true;
+  return false;
+}
+
+/**
+ * Hallway app-switcher tile: design-only vs crm-only vs both.
+ * loginPortal + Design role/department win over stale sales heuristics.
+ */
+export function appSwitcherModuleId(
+  user?: { role?: string; name?: string; email?: string; department?: string } | null,
+  loginPortal?: 'crm' | 'design' | null
+): 'both' | 'design' | 'crm' {
+  if (canAccessBothAppModules(user)) return 'both';
+  if (isRestrictedFromDesign(user)) return 'crm';
+  if (
+    loginPortal === 'design' ||
+    user?.department === 'Design' ||
+    isDesignRole(user?.role)
+  ) {
+    return 'design';
+  }
+  if (isSalesFamilyRole(user?.role) || loginPortal === 'crm' || user?.department === 'Sales') {
+    return 'crm';
+  }
+  return 'crm';
+}
+

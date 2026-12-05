@@ -6,10 +6,11 @@ import { Lock, AlertCircle, X, Loader2, ArrowRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { loginToCrm, setCrmSession } from '../../lib/crmApi';
 import {
-  isSuperAdmin,
   isRestrictedFromDesign,
   isDesignPortalUser,
   isSalesPortalUser,
+  appSwitcherModuleId,
+  canAccessBothAppModules,
 } from '../../lib/permissions';
 import {
   openCrmDashboard,
@@ -48,9 +49,12 @@ export default function ModuleLauncher() {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const isSuper = isSuperAdmin(currentUser);
-  const isDesigner = isDesignPortalUser(currentUser, loginPortal);
-  const isCrmSales = isSalesPortalUser(currentUser, loginPortal);
+  const dualModules = canAccessBothAppModules(currentUser);
+  const switcherScope = appSwitcherModuleId(currentUser, loginPortal);
+  const isDesigner =
+    switcherScope === 'design' || isDesignPortalUser(currentUser, loginPortal);
+  const isCrmSales =
+    switcherScope === 'crm' || isSalesPortalUser(currentUser, loginPortal);
 
   // Module authentication prompt state
   const [authModalModule, setAuthModalModule] = useState<'crm' | 'design' | null>(null);
@@ -85,7 +89,7 @@ export default function ModuleLauncher() {
 
   const openAuthPrompt = (module: 'crm' | 'design') => {
     if (module === 'design' && isRestrictedFromDesign(currentUser)) return;
-    if (!isSuper) {
+    if (!dualModules) {
       if (module === 'crm' && isDesigner) return;
       if (module === 'design' && isCrmSales) return;
     }
@@ -98,7 +102,7 @@ export default function ModuleLauncher() {
 
   const handleCrmClick = async () => {
     setIsOpen(false);
-    if (!isSuper && isDesigner) {
+    if (!dualModules && isDesigner) {
       alert('Access Denied: Designers do not have access to the CRM module.');
       return;
     }
@@ -107,7 +111,7 @@ export default function ModuleLauncher() {
       alert(health.message || LOGIN_CRM_UNAVAILABLE);
       return;
     }
-    if (isSuper) {
+    if (dualModules) {
       openCrmDashboard(currentUser);
       return;
     }
@@ -125,7 +129,7 @@ export default function ModuleLauncher() {
       alert('Access Denied: You do not have access to the Design Studio module.');
       return;
     }
-    if (!isSuper && isCrmSales) {
+    if (!dualModules && isCrmSales) {
       alert('Access Denied: CRM personnel do not have access to the Design Studio module.');
       return;
     }
@@ -134,7 +138,7 @@ export default function ModuleLauncher() {
       alert(health.message || LOGIN_DESIGN_UNAVAILABLE);
       return;
     }
-    if (isSuper) {
+    if (dualModules) {
       openDesignDashboard(currentUser);
       return;
     }
@@ -231,27 +235,17 @@ export default function ModuleLauncher() {
     },
   ];
 
-  // Enterprise isolation — role wins over health / stale portal:
-  // - Sales + Presales → CRM + HR only (never Design, even if CRM is down)
-  // - Design Module roles → Design + HR only (never CRM, even if Design is down)
-  // - Super → CRM + Design + HR
-  // - Admin / Sachin → CRM + HR
-  const roleUpper = String(currentUser?.role || '')
-    .toUpperCase()
-    .replace(/[\s-]+/g, '_');
-  const isSalesFamily =
-    roleUpper.includes('PRESALES') ||
-    roleUpper.includes('SALES') ||
-    roleUpper === 'SALES_ADMIN' ||
-    roleUpper === 'CRM_ADMIN' ||
-    isCrmSales;
-
+  // Enterprise isolation — portal + design role win:
+  // - Design Module login / Design roles → Design + HR only (never CRM)
+  // - CRM login / Sales roles → CRM + HR only (never Design)
+  // - Ranjith / Susmita / SUPER_ADMIN → CRM + Design + HR
+  // - Admin / Sachin → CRM + HR (Design restricted)
   const modules = allModules.filter((m) => {
     if (m.id === 'hr') return true;
     if (m.id === 'design' && isRestrictedFromDesign(currentUser)) return false;
-    if (isSuper) return true;
-    if (isSalesFamily) return m.id === 'crm';
-    if (isDesigner || isDesignPortalUser(currentUser, loginPortal)) return m.id === 'design';
+    if (switcherScope === 'both' || dualModules) return true;
+    if (switcherScope === 'design' || isDesigner) return m.id === 'design';
+    if (switcherScope === 'crm' || isCrmSales) return m.id === 'crm';
     return m.id === 'crm';
   });
 

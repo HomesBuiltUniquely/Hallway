@@ -14,8 +14,11 @@ const DB_CONFIG = {
   queueLimit: 0,
   connectTimeout: 15000,
   ssl: undefined,
-  // Hallway DATETIME columns are IST wall-clock. Avoid driver TZ inventing "Just now".
-  timezone: '+05:30',
+  // Hallway first-seen clocks are IST *wall digits* stored in MySQL.
+  // announcements/comments.created_at were TIMESTAMP written under UTC (IST stuffed as UTC).
+  // Session +05:30 shifted those walls (16:58 → 22:28 → UI "10:28 pm"). Keep UTC so
+  // DATE_FORMAT returns the stored wall; API then pins +05:30 for clients.
+  timezone: '+00:00',
   dateStrings: true,
 };
 
@@ -29,8 +32,8 @@ declare global {
 
 export function getPool(): Pool {
   const currentHost = process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com';
-  // Include IST timezone + dateStrings so hot-reload picks up DATETIME parsing fixes.
-  const poolKey = `${currentHost}|ist+05:30|dateStrings`;
+  // Bump key when TZ strategy changes so hot-reload drops the old pool.
+  const poolKey = `${currentHost}|utc+00:00|dateStrings|wall-ist`;
   if (!global._hallwayDbPool || global._hallwayDbPoolKey !== poolKey) {
     if (global._hallwayDbPool) {
       global._hallwayDbPool.end().catch(() => {});
@@ -38,7 +41,7 @@ export function getPool(): Pool {
     global._hallwayDbPoolKey = poolKey;
     global._hallwayDbPool = mysql.createPool(DB_CONFIG);
     global._hallwayDbPool.on('connection', (conn) => {
-      conn.query("SET time_zone = '+05:30'");
+      conn.query("SET time_zone = '+00:00'");
     });
   }
   return global._hallwayDbPool;
@@ -210,6 +213,39 @@ function saveJsonAnnouncements(data: any[]): boolean {
 
 let _schemaReady: Promise<void> | null = null;
 
+/**
+ * announcements/comments.created_at were TIMESTAMP; IST walls were written under UTC.
+ * Session +05:30 then displayed 16:58 as 22:28. Copy UTC wall digits into DATETIME.
+ */
+async function migrateTimestampWallsToDatetime(pool: ReturnType<typeof getPool>): Promise<void> {
+  await pool.query(`SET time_zone = '+00:00'`);
+  for (const table of ['announcements', 'comments'] as const) {
+    try {
+      const [cols] = await pool.query<any[]>(
+        `SELECT DATA_TYPE AS dataType
+         FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = ?
+           AND COLUMN_NAME = 'created_at'
+         LIMIT 1`,
+        [table]
+      );
+      const dataType = String(cols?.[0]?.dataType || cols?.[0]?.DATA_TYPE || '').toLowerCase();
+      if (dataType !== 'timestamp') continue;
+      const tmp = 'created_at_ist_wall';
+      await pool.query(`ALTER TABLE ${table} ADD COLUMN ${tmp} DATETIME NULL`);
+      await pool.query(`UPDATE ${table} SET ${tmp} = created_at`);
+      await pool.query(`ALTER TABLE ${table} DROP COLUMN created_at`);
+      await pool.query(
+        `ALTER TABLE ${table} CHANGE ${tmp} created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP`
+      );
+      console.info(`[hallway] migrated ${table}.created_at TIMESTAMP → DATETIME (UTC wall preserved)`);
+    } catch (err: any) {
+      console.warn(`[hallway] ${table}.created_at DATETIME migrate skipped:`, err?.message || err);
+    }
+  }
+}
+
 /** Upgrade legacy single-row-per-booking celebrations to token + booking_confirmed milestones. */
 async function migrateCelebrationMilestones(pool: ReturnType<typeof getPool>): Promise<void> {
   try {
@@ -345,6 +381,9 @@ export async function ensureHallwaySchema(): Promise<void> {
     } catch {
       /* already nullable */
     }
+    // TIMESTAMP + session TZ shifted IST walls. Convert to DATETIME while session is UTC so
+    // the stored wall digits (e.g. 16:58) become true DATETIME walls and never shift again.
+    await migrateTimestampWallsToDatetime(pool);
     // Drop unused legacy comment columns (time = created_at; avatar = initials in UI).
     for (const col of ['author_avatar', 'timestamp_text'] as const) {
       try {

@@ -67,7 +67,31 @@ export async function resolveHallwayIdentity(input: {
     const crmDb = process.env.CRM_DB_NAME || 'CRM';
     const designDb = process.env.DESIGN_DB_NAME || 'DesignMod';
 
-    // 1) Exact CRM user match first — role is source of truth for sales vs design.
+    // 1) DesignMod exact email — designers who login via Design Module must stay Design
+    //    even when a similarly named CRM sales user exists.
+    if (email) {
+      try {
+        const [designByEmail]: any = await pool.query(
+          `
+          SELECT id, email, name, role
+          FROM ${designDb}.users
+          WHERE LOWER(TRIM(email)) = ?
+          LIMIT 1
+          `,
+          [email]
+        );
+        if (Array.isArray(designByEmail) && designByEmail.length > 0) {
+          const role = normRole(designByEmail[0].role) || 'DESIGNER';
+          if (!isSalesFamilyRole(role)) {
+            return { portal: 'design', department: 'Design', role, source: 'designmod_users' };
+          }
+        }
+      } catch {
+        /* DesignMod optional */
+      }
+    }
+
+    // 2) Exact CRM user match — role is source of truth for sales vs design.
     const [crmUsers]: any = await pool.query(
       `
       SELECT id, email, username, full_name, role
@@ -77,7 +101,7 @@ export async function resolveHallwayIdentity(input: {
          OR (? <> '' AND LOWER(TRIM(username)) = ?)
          OR (? <> '' AND LOWER(TRIM(full_name)) = ?)
       LIMIT 5
-      `,
+    `,
       [email, email, username, username, local, local, name, name]
     );
 
@@ -94,7 +118,7 @@ export async function resolveHallwayIdentity(input: {
       }
     }
 
-    // 2) Exact designer roster match (email or exact name) — no LIKE wildcards.
+    // 3) Exact designer roster match (email or exact name) — no LIKE wildcards.
     if (email || name) {
       const [designers]: any = await pool.query(
         `
@@ -116,27 +140,28 @@ export async function resolveHallwayIdentity(input: {
       }
     }
 
-    // 3) DesignMod users — exact email / name only.
-    try {
-      const [designUsers]: any = await pool.query(
-        `
-        SELECT id, email, name, role
-        FROM ${designDb}.users
-        WHERE (? <> '' AND LOWER(TRIM(email)) = ?)
-           OR (? <> '' AND LOWER(TRIM(name)) = ?)
-        LIMIT 3
-        `,
-        [email, email, name, name]
-      );
-      if (Array.isArray(designUsers) && designUsers.length > 0) {
-        const role = normRole(designUsers[0].role) || 'DESIGNER';
-        if (isSalesFamilyRole(role)) {
-          return { portal: 'crm', department: 'Sales', role, source: 'designmod_users' };
+    // 4) DesignMod users — exact name fallback (email already checked above).
+    if (name) {
+      try {
+        const [designUsers]: any = await pool.query(
+          `
+          SELECT id, email, name, role
+          FROM ${designDb}.users
+          WHERE LOWER(TRIM(name)) = ?
+          LIMIT 3
+          `,
+          [name]
+        );
+        if (Array.isArray(designUsers) && designUsers.length > 0) {
+          const role = normRole(designUsers[0].role) || 'DESIGNER';
+          if (isSalesFamilyRole(role)) {
+            return { portal: 'crm', department: 'Sales', role, source: 'designmod_users' };
+          }
+          return { portal: 'design', department: 'Design', role, source: 'designmod_users' };
         }
-        return { portal: 'design', department: 'Design', role, source: 'designmod_users' };
+      } catch {
+        /* DesignMod optional */
       }
-    } catch {
-      /* DesignMod optional */
     }
 
     if (Array.isArray(crmUsers) && crmUsers.length > 0) {

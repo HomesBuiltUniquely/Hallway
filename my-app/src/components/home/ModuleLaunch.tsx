@@ -4,7 +4,12 @@ import React from 'react';
 import { Briefcase, Palette, ArrowUpRight } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { openCrmDashboard, openDesignDashboard, probeModuleHealth } from '../../lib/modulePortals';
-import { isSuperAdmin, isRestrictedFromDesign, isDesignPortalUser } from '../../lib/permissions';
+import {
+  isRestrictedFromDesign,
+  isDesignPortalUser,
+  canAccessBothAppModules,
+  appSwitcherModuleId,
+} from '../../lib/permissions';
 import {
   LOGIN_CRM_UNAVAILABLE,
   LOGIN_DESIGN_UNAVAILABLE,
@@ -27,10 +32,12 @@ async function openWithHealth(
 
 export default function ModuleLaunch() {
   const { currentUser, loginPortal } = useApp();
-  const isSuper = isSuperAdmin(currentUser);
-  const isDesigner = isDesignPortalUser(currentUser, loginPortal);
+  const dualModules = canAccessBothAppModules(currentUser);
+  const switcherScope = appSwitcherModuleId(currentUser, loginPortal);
+  const isDesigner =
+    switcherScope === 'design' || isDesignPortalUser(currentUser, loginPortal);
 
-  if (isSuper && !isRestrictedFromDesign(currentUser)) {
+  if (dualModules && !isRestrictedFromDesign(currentUser)) {
     return (
       <div className="flex flex-col sm:flex-row gap-3 w-full max-w-2xl">
         <button

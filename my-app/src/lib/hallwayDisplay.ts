@@ -31,22 +31,27 @@ export function getYesterdayYmd(): string {
   return istYmd(istDateObj);
 }
 
-/** Footer clock on feed cards, e.g. `4:32 PM` in IST. */
+/**
+ * Footer clock on feed cards, e.g. `4:58 pm` in IST.
+ * Hallway first-seen = IST wall digits in the payload. Never TZ-shift those
+ * digits (legacy `16:58Z` / `+00:00` stuffing used to show "10:28 pm").
+ */
 export function formatIstClockTime(dateInput?: string | Date | null): string | null {
   if (!dateInput) return null;
-  let date: Date;
   if (typeof dateInput === 'string') {
     const s = dateInput.trim();
-    // Naive MySQL DATETIME / space-separated → Asia/Kolkata (never host-local/UTC).
-    const wall = s.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
-    if (wall && !/[zZ]|[+-]\d{2}:\d{2}$/.test(s)) {
-      date = new Date(`${wall[1]}T${wall[2]}+05:30`);
-    } else {
-      date = new Date(s);
+    const wall = s.match(/(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::\d{2})?/);
+    if (wall) {
+      const hour = Number(wall[2]);
+      const minute = wall[3];
+      if (Number.isFinite(hour) && hour >= 0 && hour <= 23) {
+        const h12 = hour % 12 || 12;
+        const ampm = hour < 12 ? 'am' : 'pm';
+        return `${h12}:${minute} ${ampm}`;
+      }
     }
-  } else {
-    date = dateInput;
   }
+  const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
   if (isNaN(date.getTime())) return null;
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',

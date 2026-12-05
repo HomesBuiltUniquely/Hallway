@@ -732,6 +732,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         saved.portal || (department === 'Design' ? 'design' : 'crm');
       let role = saved.role || '';
 
+      // Session role/department already mark Design — never keep a stale CRM portal.
+      if (department === 'Design' || isDesignRole(role)) {
+        portal = 'design';
+        department = 'Design';
+      }
+
       // Correct misclassified designers (e.g. Design down → old CRM path → Sales tile).
       try {
         const q = new URLSearchParams();
@@ -755,10 +761,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             } catch {
               /* ignore */
             }
+          } else if (
+            identity?.portal === 'crm' &&
+            !isDesignRole(role) &&
+            department !== 'Design' &&
+            portal !== 'design'
+          ) {
+            portal = 'crm';
+            department = 'Sales';
+            role = identity.role || role;
           }
         }
       } catch {
         /* keep saved session if resolver unavailable */
+      }
+
+      if (portal === 'design') {
+        try {
+          const { clearCrmSession } = await import('../lib/crmApi');
+          clearCrmSession();
+        } catch {
+          /* ignore */
+        }
       }
 
       const nextUser = userFromSession(

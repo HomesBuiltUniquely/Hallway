@@ -37,7 +37,7 @@ export const alternateUserMock: User = {
 export const designerUserMock: User = {
   id: 'u3',
   name: 'Maya Lin',
-  role: 'DESIGN_LEAD',
+  role: 'DESIGNER',
   initials: 'ML',
   avatar: '',
   email: 'maya.lin@hows.internal',

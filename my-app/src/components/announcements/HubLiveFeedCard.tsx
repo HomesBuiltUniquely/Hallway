@@ -191,14 +191,11 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
   const footerClock = useMemo(() => formatIstClockTime(post.createdAt), [post.createdAt]);
 
   const footerClockAria = useMemo(() => {
-    if (!post.createdAt) return undefined;
-    const when = new Date(post.createdAt);
-    if (Number.isNaN(when.getTime())) return undefined;
-    return when.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    });
+    // Same IST pinning as footerClock — do not use raw new Date(Zulu wall).
+    const clock = formatIstClockTime(post.createdAt);
+    if (!clock || !post.createdAt) return undefined;
+    const day = hallwayDayLabel(post.createdAt);
+    return `${day}, ${clock}`;
   }, [post.createdAt]);
 
   return (
