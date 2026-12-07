@@ -10,6 +10,7 @@ import {
   resolveWeeklyPerformerContext,
 } from '../../lib/hallwayWeeklyPerformer';
 import { sortFeedPostsNewestFirst } from '../../lib/hallwayFeedSort';
+import { isTopPerformerFeedPost } from '../../lib/hallwayFeedPerformers';
 
 type TagFilter = 'ALL' | 'DEALS' | 'ANNOUNCEMENTS' | 'PERFORMERS' | 'MILESTONES';
 
@@ -62,7 +63,7 @@ export default function AnnouncementsFeed({
       (p) => p.type === 'announcement' || p.type === 'general'
     ).length,
     DEALS: dedupedAnnouncements.filter((p) => p.type === 'booking').length,
-    PERFORMERS: dedupedAnnouncements.filter((p) => p.type === 'performer').length,
+    PERFORMERS: dedupedAnnouncements.filter((p) => isTopPerformerFeedPost(p)).length,
     MILESTONES: dedupedAnnouncements.filter((p) => p.type === 'quota').length,
   };
 
@@ -86,7 +87,7 @@ export default function AnnouncementsFeed({
     if (tagFilter === 'DEALS' && post.type !== 'booking') return false;
     if (tagFilter === 'ANNOUNCEMENTS' && post.type !== 'announcement' && post.type !== 'general')
       return false;
-    if (tagFilter === 'PERFORMERS' && post.type !== 'performer') return false;
+    if (tagFilter === 'PERFORMERS' && !isTopPerformerFeedPost(post)) return false;
     if (tagFilter === 'MILESTONES' && post.type !== 'quota') return false;
 
     if (searchQuery) {
@@ -180,7 +181,9 @@ export default function AnnouncementsFeed({
               ? 'Loading live updates…'
               : tagFilter === 'ANNOUNCEMENTS'
                 ? 'No active company broadcasts.'
-                : 'No announcements matching current filter.'}
+                : tagFilter === 'PERFORMERS'
+                  ? 'No top performer highlights for this period yet.'
+                  : 'No announcements matching current filter.'}
           </p>
         </div>
       )}

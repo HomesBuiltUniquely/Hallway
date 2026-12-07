@@ -12,13 +12,18 @@ import {
   istYmd,
 } from '../../lib/hallwayDisplay';
 import { canDeleteAnnouncement } from '../../lib/permissions';
+import {
+  hasTopPerformerHonorBadge,
+  performerHonorRailLabel,
+} from '../../lib/hallwayFeedPerformers';
 import FeedCardEngagement from './FeedCardEngagement';
 
 type CardKind = 'booking' | 'performer' | 'quota' | 'announcement';
 
 function resolveKind(post: FeedPost): CardKind {
-  if (post.type === 'booking') return 'booking';
   if (post.type === 'performer') return 'performer';
+  if (post.type === 'booking' && hasTopPerformerHonorBadge(post)) return 'performer';
+  if (post.type === 'booking') return 'booking';
   if (post.type === 'quota') return 'quota';
   return 'announcement';
 }
@@ -40,7 +45,7 @@ function categoryMeta(
           ? 'Top Performers — Weekly'
           : post.id.startsWith('crm-monthly-top-')
             ? 'Top Performers — This month'
-            : 'Top Performers',
+            : performerHonorRailLabel(post.honorBadges) || 'Top Performers',
         colorClass: 'text-[#C88A3E] dark:text-accent-gold',
         railBg: 'bg-amber-50/70 dark:bg-amber-950/20',
       };

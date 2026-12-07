@@ -13,6 +13,8 @@
     "test:meeting-outcomes": "node src/lib/meetingOutcomePolicy.test.mjs",
     "test:booking-attribution": "node src/lib/bookingAttribution.test.mjs",
     "test:weekly-performer": "node src/lib/weeklyPerformerWindow.test.mjs",
+    "test:weekly-performer-publish": "npx --yes tsx src/lib/weeklyPerformerPublish.test.mjs",
+    "test:feed-performers": "npx --yes tsx src/lib/hallwayFeedPerformers.test.mjs",
     "test:monthly-performer": "node src/lib/monthlyPerformerWindow.test.mjs",
     "test:feed-coalesce": "node src/lib/feedCoalesce.test.mjs",
     "test:feed-archive": "node src/lib/hallwayFeedArchive.test.mjs",

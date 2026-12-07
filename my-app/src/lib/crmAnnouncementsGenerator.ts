@@ -8,7 +8,6 @@ import {
   isVisibleWeeklyTopPerformerCardId,
   resolveWeeklyPerformerContext,
 } from './hallwayWeeklyPerformer';
-import { coalesceAnnouncementFeed } from './hallwayFeedCoalesce';
 import { hallwayFeedMergedCreatedAt, sortFeedPostsNewestFirst } from './hallwayFeedSort';
 import {
   HallwayFeedItem,
@@ -383,7 +382,9 @@ export function generateCrmAnnouncements({
   const posts: FeedPost[] = [];
   const seenIds = new Set<string>();
 
-  const itemsForCoalesce = (crmFeedItems || []).map((item) => {
+  // /api/crm/.../hallway/feed is already coalesced in sanitizeHallwayFeedPayload.
+  // Re-running coalesce here strips honorBadges when the weekly row was merged server-side.
+  const registerItems = (crmFeedItems || []).map((item) => {
     const preserved = existingPostsMap.get(item.id);
     return {
       ...item,
@@ -393,9 +394,8 @@ export function generateCrmAnnouncements({
         preserved?.createdAt,
     };
   });
-  const coalescedFeed = coalesceAnnouncementFeed(itemsForCoalesce, new Date()).items;
 
-  const register = coalescedFeed.filter((item) =>
+  const register = registerItems.filter((item) =>
     Boolean(
       item?.registerKind &&
         (item.registerKind === 'booking' ||

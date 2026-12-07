@@ -120,12 +120,44 @@ export function isWeeklyPerformerProgramScoringWeek(scoringMondayYmd: string): b
   return Boolean(scoringMondayYmd && scoringMondayYmd >= WEEKLY_PERFORMER_PROGRAM_START_MONDAY_YMD);
 }
 
+/**
+ * True on/after 10:00 IST on the display-week Monday (and any later day in that display week).
+ * Uses IST calendar wall clock for the Monday hour gate.
+ */
+export function isPastWeeklyPublishGateIst(now = new Date()): boolean {
+  const display = displayWeekBounds(now);
+  const today = istYmdFromDate(now);
+  if (today < display.mondayYmd) return false;
+  if (today > display.mondayYmd) return true;
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      hour12: false,
+    }).format(now)
+  );
+  return Number.isFinite(hour) && hour >= WEEKLY_PERFORMER_PUBLISH_HOUR_IST;
+}
+
+/** Milliseconds until the next Monday 10:00 IST publish instant (for client refresh scheduling). */
+export function msUntilNextWeeklyPublishIst(now = new Date()): number {
+  const display = displayWeekBounds(now);
+  const publishMs = new Date(weeklyTopPerformerPublishAtIso(display.mondayYmd)).getTime();
+  const t = now.getTime();
+  if (Number.isFinite(publishMs) && t < publishMs) {
+    return Math.max(0, publishMs - t);
+  }
+  const nextMonday = addDaysYmd(display.mondayYmd, 7);
+  const nextMs = new Date(weeklyTopPerformerPublishAtIso(nextMonday)).getTime();
+  if (!Number.isFinite(nextMs)) return 7 * 24 * 60 * 60 * 1000;
+  return Math.max(0, nextMs - t);
+}
+
 /** Publish after 10:00 IST Monday for eligible scoring weeks (not retro weeks). */
 export function shouldPublishWeeklyTopPerformerCard(now = new Date()): boolean {
   const ctx = resolveWeeklyPerformerContext(now);
   if (!isWeeklyPerformerProgramScoringWeek(ctx.scoringBounds.mondayYmd)) return false;
-  const publishMs = new Date(weeklyTopPerformerPublishAtIso(ctx.displayBounds.mondayYmd)).getTime();
-  return Number.isFinite(publishMs) && now.getTime() >= publishMs;
+  return isPastWeeklyPublishGateIst(now);
 }
 
 export function isVisibleWeeklyTopPerformerCardId(id: string, now = new Date()): boolean {

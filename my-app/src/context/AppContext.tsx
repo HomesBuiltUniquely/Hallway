@@ -36,7 +36,10 @@ import {
 } from '../lib/hallwayFeedArchive';
 import { hallwayFeedMergedCreatedAt, sortFeedPostsNewestFirst } from '../lib/hallwayFeedSort';
 import { resolveMonthlyPerformerContext } from '../lib/hallwayMonthlyPerformer';
-import { resolveWeeklyPerformerContext } from '../lib/hallwayWeeklyPerformer';
+import {
+  msUntilNextWeeklyPublishIst,
+  resolveWeeklyPerformerContext,
+} from '../lib/hallwayWeeklyPerformer';
 import { clearDesignHandoff, readDesignUserIdFromHandoff } from '../lib/modulePortals';
 import {
   isTodayOrYesterday,
@@ -1477,9 +1480,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
     document.addEventListener('visibilitychange', onVisible);
 
+    let weeklyPublishTimeout: ReturnType<typeof setTimeout> | undefined;
+    let weeklyPublishBurst: ReturnType<typeof setInterval> | undefined;
+
+    const scheduleWeeklyPublishRefresh = () => {
+      const delay = msUntilNextWeeklyPublishIst(new Date());
+      weeklyPublishTimeout = setTimeout(() => {
+        void refreshFeedRef.current();
+        let burstTicks = 0;
+        weeklyPublishBurst = setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void refreshFeedRef.current();
+          }
+          burstTicks += 1;
+          if (burstTicks >= 15 && weeklyPublishBurst) {
+            clearInterval(weeklyPublishBurst);
+            weeklyPublishBurst = undefined;
+          }
+        }, 60_000);
+        scheduleWeeklyPublishRefresh();
+      }, delay);
+    };
+    scheduleWeeklyPublishRefresh();
+
     return () => {
       feedRefreshGen.current += 1;
       clearInterval(interval);
+      if (weeklyPublishTimeout) clearTimeout(weeklyPublishTimeout);
+      if (weeklyPublishBurst) clearInterval(weeklyPublishBurst);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [authReady, isAuthenticated]);

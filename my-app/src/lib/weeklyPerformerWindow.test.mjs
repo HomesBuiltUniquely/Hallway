@@ -89,9 +89,10 @@ function formatScoredWeekLabel(mondayYmd, sundayYmd) {
   assert.equal(`crm-weekly-top-${scoringMonday}`, 'crm-weekly-top-2026-11-16');
 }
 
+const PROGRAM_START = displayWeekBounds(new Date('2026-11-28T12:00:00+05:30')).mondayYmd;
+
 // Program reset Nov 28 2026 — 16–22 card hidden; first publish after current week ends
 {
-  const PROGRAM_START = displayWeekBounds(new Date('2026-11-28T12:00:00+05:30')).mondayYmd;
   const now = new Date('2026-11-28T15:00:00+05:30');
   const scoring = scoringWeekBounds(now);
   assert.equal(scoring.mondayYmd, '2026-11-16');
@@ -106,6 +107,39 @@ function formatScoredWeekLabel(mondayYmd, sundayYmd) {
   const before = new Date('2026-11-30T09:30:00+05:30').getTime();
   const after = new Date(publishedAt).getTime();
   assert.ok(before < after);
+}
+
+const WEEKLY_PUBLISH_HOUR = 10;
+
+function isPastWeeklyPublishGateIst(now) {
+  const display = displayWeekBounds(now);
+  const today = istYmdFromDate(now);
+  if (today < display.mondayYmd) return false;
+  if (today > display.mondayYmd) return true;
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      hour12: false,
+    }).format(now)
+  );
+  return Number.isFinite(hour) && hour >= WEEKLY_PUBLISH_HOUR;
+}
+
+function shouldPublishWeekly(now) {
+  const scoring = scoringWeekBounds(now);
+  if (!scoring.mondayYmd || scoring.mondayYmd < PROGRAM_START) return false;
+  return isPastWeeklyPublishGateIst(now);
+}
+
+// Mon 7 Dec 2026 display week → score 30 Nov – 6 Dec; gate at 10am
+{
+  assert.equal(shouldPublishWeekly(new Date('2026-12-07T09:30:00+05:30')), false);
+  assert.equal(shouldPublishWeekly(new Date('2026-12-07T10:00:00+05:30')), true);
+  assert.equal(shouldPublishWeekly(new Date('2026-12-07T12:00:00+05:30')), true);
+  const scoring = scoringWeekBounds(new Date('2026-12-07T12:00:00+05:30'));
+  assert.equal(scoring.mondayYmd, '2026-11-30');
+  assert.equal(`crm-weekly-top-${scoring.mondayYmd}`, 'crm-weekly-top-2026-11-30');
 }
 
 console.log('weeklyPerformerWindow.test.mjs: ok');
