@@ -7,7 +7,7 @@ import {
   ActionItem,
   CrmLeadItem,
   DesignProject,
-  ActiveCampaign,
+  HallwayCampaign,
   NotificationItem
 } from '../types';
 import {
@@ -277,10 +277,21 @@ interface AppContextType {
     projectTag?: string;
     customDetails?: string;
   }) => Promise<FeedPost>;
-  activeCampaign: ActiveCampaign;
-  updateActiveCampaign: (
-    campaign: Partial<ActiveCampaign>
+  campaigns: HallwayCampaign[];
+  campaignsLoading: boolean;
+  refreshCampaigns: () => Promise<void>;
+  uploadCampaignImage: (
+    file: File,
+    campaignId?: string
+  ) => Promise<{ ok: boolean; imageUrl?: string; error?: string }>;
+  createCampaign: (
+    payload: Omit<HallwayCampaign, 'id' | 'sortOrder'> & { sortOrder?: number }
   ) => Promise<{ ok: boolean; error?: string }>;
+  updateCampaign: (
+    id: string,
+    payload: Partial<HallwayCampaign>
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteCampaign: (id: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const HALLWAY_SESSION_KEY = 'hallway-auth';
@@ -630,6 +641,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   announcementPostsRef.current = announcementPosts;
   const announcementFingerprintRef = useRef('');
   const feedRefreshGen = useRef(0);
+  const refreshCampaignsRef = useRef<() => Promise<void>>(async () => {});
 
   /** Skip React re-renders when poll returns the same visible feed content. */
   const fingerprintAnnouncements = (posts: FeedPost[]) =>
@@ -1453,8 +1465,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return pruned.size !== prev.size ? pruned : prev;
       });
 
-      // Keep company campaign in sync for every member (not device-local)
-      void loadActiveCampaign();
+      // Keep campaigns in sync for every member (not device-local)
+      void refreshCampaignsRef.current();
     } catch {
       if (!stale()) setAnnouncementsLoading(false);
     }
@@ -2116,110 +2128,143 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return post;
   };
 
-  const emptyCampaign = (): ActiveCampaign => ({
-    id: '',
-    title: '',
-    branchName: '',
-    description: '',
-    voucherCode: '',
-    discountPercent: '',
-    targetDate: '',
-    isActive: false,
+  const campaignActor = () => ({
+    name: currentUser?.name,
+    email: currentUser?.email,
+    role: currentUser?.role,
   });
 
-  const sameCampaign = (a: ActiveCampaign, b: ActiveCampaign) =>
-    a.id === b.id &&
-    a.title === b.title &&
-    a.branchName === b.branchName &&
-    a.description === b.description &&
-    a.voucherCode === b.voucherCode &&
-    a.discountPercent === b.discountPercent &&
-    a.targetDate === b.targetDate &&
-    a.isActive === b.isActive;
+  const mapCampaign = (raw: Record<string, unknown>): HallwayCampaign => ({
+    id: String(raw.id || ''),
+    title: String(raw.title || ''),
+    subtitle: String(raw.subtitle || ''),
+    imageUrl: String(raw.imageUrl || ''),
+    buttonLink: String(raw.buttonLink || ''),
+    startsAt: String(raw.startsAt || ''),
+    endsAt: String(raw.endsAt || ''),
+    audience: String(raw.audience || 'All hubs'),
+    sortOrder: Number(raw.sortOrder) || 0,
+    isActive: raw.isActive !== false,
+  });
 
-  const [activeCampaign, setActiveCampaign] = useState<ActiveCampaign>(emptyCampaign);
+  const [campaigns, setCampaigns] = useState<HallwayCampaign[]>([]);
+  const [campaignsLoading, setCampaignsLoading] = useState(false);
   const campaignLoadGen = useRef(0);
 
-  /** Company-wide campaign from hallway_db — same for every member/device. */
-  const loadActiveCampaign = async () => {
+  const refreshCampaigns = async () => {
     const gen = campaignLoadGen.current;
     const apiUrl = HALLWAY_LOCAL_API || '/api';
+    setCampaignsLoading(true);
     try {
       const res = await fetch(`${apiUrl}/campaign`, { cache: 'no-store' });
       if (!res.ok || gen !== campaignLoadGen.current) return;
       const data = await res.json();
       if (gen !== campaignLoadGen.current) return;
-      const next: ActiveCampaign =
-        !data?.title || data.isActive === false
-          ? emptyCampaign()
-          : {
-              id: data.id || 'camp-company-active',
-              title: data.title,
-              branchName: data.branchName || '',
-              description: data.description || '',
-              voucherCode: data.voucherCode || '',
-              discountPercent: data.discountPercent || '',
-              targetDate: data.targetDate || '',
-              isActive: true,
-            };
-      setActiveCampaign((prev) => (sameCampaign(prev, next) ? prev : next));
+      const list = Array.isArray(data?.campaigns)
+        ? data.campaigns.map((c: Record<string, unknown>) => mapCampaign(c))
+        : [];
+      setCampaigns(list);
     } catch {
-      // keep current state if offline
+      /* keep current */
+    } finally {
+      if (gen === campaignLoadGen.current) setCampaignsLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadActiveCampaign();
+    void refreshCampaigns();
   }, []);
 
-  const updateActiveCampaign = async (
-    updated: Partial<ActiveCampaign>
+  refreshCampaignsRef.current = refreshCampaigns;
+
+  const uploadCampaignImage = async (
+    file: File,
+    campaignId?: string
+  ): Promise<{ ok: boolean; imageUrl?: string; error?: string }> => {
+    const apiUrl = HALLWAY_LOCAL_API || '/api';
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('actor', JSON.stringify(campaignActor()));
+      if (campaignId) form.append('campaignId', campaignId);
+      const res = await fetch(`${apiUrl}/campaign/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.imageUrl) {
+        return {
+          ok: false,
+          error: data?.error || data?.details || 'Could not upload image.',
+        };
+      }
+      return { ok: true, imageUrl: String(data.imageUrl) };
+    } catch {
+      return { ok: false, error: 'Could not upload image.' };
+    }
+  };
+
+  const createCampaign = async (
+    payload: Omit<HallwayCampaign, 'id' | 'sortOrder'> & { sortOrder?: number }
   ): Promise<{ ok: boolean; error?: string }> => {
-    const gen = ++campaignLoadGen.current;
     const apiUrl = HALLWAY_LOCAL_API || '/api';
     try {
       const res = await fetch(`${apiUrl}/campaign`, {
-        method: 'PUT',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: 'camp-company-active',
-          title: updated.title,
-          branchName: updated.branchName,
-          description: updated.description,
-          voucherCode: updated.voucherCode,
-          discountPercent: updated.discountPercent,
-          targetDate: updated.targetDate,
-          isActive: true,
-          actor: {
-            name: currentUser?.name,
-            email: currentUser?.email,
-            role: currentUser?.role,
-          },
-        }),
+        body: JSON.stringify({ ...payload, actor: campaignActor() }),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok || !data?.campaign?.title) {
-        campaignLoadGen.current = gen + 1;
-        void loadActiveCampaign();
-        return {
-          ok: false,
-          error: data?.error || 'Could not save the campaign.',
-        };
+      if (!res.ok) {
+        return { ok: false, error: data?.error || data?.details || 'Could not create campaign.' };
       }
-      campaignLoadGen.current = gen + 1;
-      setActiveCampaign({
-        id: data.campaign.id || 'camp-company-active',
-        title: data.campaign.title,
-        branchName: data.campaign.branchName || '',
-        description: data.campaign.description || '',
-        voucherCode: data.campaign.voucherCode || '',
-        discountPercent: data.campaign.discountPercent || '',
-        targetDate: data.campaign.targetDate || '',
-        isActive: data.campaign.isActive !== false,
-      });
+      await refreshCampaigns();
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Could not save the campaign.' };
+      return { ok: false, error: 'Could not create campaign.' };
+    }
+  };
+
+  const updateCampaign = async (
+    id: string,
+    payload: Partial<HallwayCampaign>
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const apiUrl = HALLWAY_LOCAL_API || '/api';
+    try {
+      const res = await fetch(`${apiUrl}/campaign/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, actor: campaignActor() }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { ok: false, error: data?.error || data?.details || 'Could not update campaign.' };
+      }
+      await refreshCampaigns();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not update campaign.' };
+    }
+  };
+
+  const deleteCampaign = async (
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const apiUrl = HALLWAY_LOCAL_API || '/api';
+    try {
+      const res = await fetch(`${apiUrl}/campaign/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: campaignActor() }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        return { ok: false, error: data?.error || data?.details || 'Could not delete campaign.' };
+      }
+      await refreshCampaigns();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not delete campaign.' };
     }
   };
 
@@ -2294,8 +2339,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         activeLeaderboardView,
         setActiveLeaderboardView,
         simulateDynamicDeal,
-        activeCampaign,
-        updateActiveCampaign
+        campaigns,
+        campaignsLoading,
+        refreshCampaigns,
+        uploadCampaignImage,
+        createCampaign,
+        updateCampaign,
+        deleteCampaign,
       }}
     >
       {children}

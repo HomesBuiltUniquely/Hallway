@@ -193,16 +193,21 @@ export interface DesignProject {
   deadline: string;
 }
 
-export interface ActiveCampaign {
+export interface HallwayCampaign {
   id: string;
   title: string;
-  branchName: string;
-  description: string;
-  voucherCode: string;
-  discountPercent: string;
-  targetDate: string; // ISO date string for countdown timer
+  subtitle: string;
+  imageUrl: string;
+  buttonLink: string;
+  startsAt: string;
+  endsAt: string;
+  audience: string;
+  sortOrder: number;
   isActive: boolean;
 }
+
+/** @deprecated Use HallwayCampaign */
+export type ActiveCampaign = HallwayCampaign;
 
 export interface NotificationItem {
   id: string;

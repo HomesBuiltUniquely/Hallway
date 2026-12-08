@@ -175,7 +175,13 @@ function cardTime(post: FeedPost): string {
   return formatRelativeTime(post.createdAt || post.timestamp);
 }
 
-export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
+export default function HubLiveFeedCard({
+  post,
+  compact = false,
+}: {
+  post: FeedPost;
+  compact?: boolean;
+}) {
   const { currentUser, addReaction, addComment, likeComment, deleteAnnouncement, deleteComment } =
     useApp();
 
@@ -205,24 +211,42 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
 
   return (
     <article className="relative isolate w-full shrink-0 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-panel">
-      <div className="grid grid-cols-1 md:grid-cols-[11rem_minmax(0,1fr)]">
+      <div
+        className={`grid grid-cols-1 ${
+          compact
+            ? 'md:grid-cols-[9.25rem_minmax(0,1fr)]'
+            : 'md:grid-cols-[11rem_minmax(0,1fr)]'
+        }`}
+      >
         <aside
-          className={`relative overflow-hidden border-b border-slate-100 px-4 py-4 md:border-b-0 md:border-r dark:border-slate-800 ${category.railBg}`}
+          className={`relative overflow-hidden border-b border-slate-100 md:border-b-0 md:border-r dark:border-slate-800 ${
+            category.railBg
+          } ${compact ? 'px-3 py-2.5' : 'px-4 py-4'}`}
         >
           <RailBgMotion kind={kind} />
           <div className="relative z-10">
             <p
-              className={`flex items-center text-[13px] font-semibold leading-tight ${category.colorClass}`}
+              className={`flex items-center font-semibold leading-tight ${category.colorClass} ${
+                compact ? 'text-[12px]' : 'text-[13px]'
+              }`}
             >
               <TitleBoost kind={kind} />
               <span>{category.label}</span>
             </p>
-            <p className="mt-0.5 text-xs text-slate-400">{relativeTime}</p>
-            <p className="mt-3 break-words text-[19.6px] font-black leading-tight tracking-tight text-slate-900 dark:text-white">
+            <p className={`text-slate-400 ${compact ? 'mt-0 text-[11px]' : 'mt-0.5 text-xs'}`}>
+              {relativeTime}
+            </p>
+            <p
+              className={`break-words font-black leading-tight tracking-tight text-slate-900 dark:text-white ${
+                compact ? 'mt-1.5 text-[17px]' : 'mt-3 text-[19.6px]'
+              }`}
+            >
               {metric.value}
             </p>
             <p
-              className={`mt-1.5 text-sm font-bold leading-snug ${
+              className={`font-bold leading-snug ${
+                compact ? 'mt-0.5 text-xs' : 'mt-1.5 text-sm'
+              } ${
                 metric.unit.trim().startsWith('₹')
                   ? category.colorClass
                   : 'text-slate-500 dark:text-slate-400'
@@ -233,12 +257,20 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
           </div>
         </aside>
 
-        <div className="flex min-w-0 flex-col bg-white px-4 py-4 md:px-5 dark:bg-panel">
-          <h3 className="text-[15px] font-bold leading-snug tracking-tight text-slate-900 sm:text-base dark:text-white">
+        <div
+          className={`flex min-w-0 flex-col bg-white dark:bg-panel ${
+            compact ? 'px-3 py-2.5 md:px-3.5' : 'px-4 py-4 md:px-5'
+          }`}
+        >
+          <h3
+            className={`font-bold leading-snug tracking-tight text-slate-900 dark:text-white ${
+              compact ? 'text-[14px]' : 'text-[15px] sm:text-base'
+            }`}
+          >
             {displayTitle}
           </h3>
           {post.honorBadges && post.honorBadges.length > 0 ? (
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div className={`flex flex-wrap gap-1.5 ${compact ? 'mt-1' : 'mt-2'}`}>
               {post.honorBadges.map((badge) => (
                 <span
                   key={badge}
@@ -249,7 +281,15 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
               ))}
             </div>
           ) : null}
-          <p className="mt-1.5 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
+          <p
+            className={`text-slate-500 dark:text-slate-400 ${
+              compact
+                ? kind === 'announcement'
+                  ? 'mt-1 whitespace-pre-wrap text-[13px] leading-relaxed'
+                  : 'mt-1 line-clamp-2 text-[13px] leading-snug'
+                : 'mt-1.5 text-sm leading-relaxed'
+            }`}
+          >
             {cleanPostContent(post.content)}
           </p>
 
@@ -258,6 +298,7 @@ export default function HubLiveFeedCard({ post }: { post: FeedPost }) {
             currentUser={currentUser}
             footerClock={footerClock}
             footerClockAria={footerClockAria}
+            compact={compact}
             canDeletePost={canDeleteAnnouncement(post, currentUser)}
             onDeletePost={() => {
               if (window.confirm(`Delete "${post.title}"?`)) {

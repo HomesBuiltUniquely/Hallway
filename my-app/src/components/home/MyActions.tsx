@@ -16,7 +16,7 @@ import {
 import { CorridorBanner, CorridorSkeleton } from '../hallway/CorridorGate';
 import type { HallwayActionGroup, HallwayActionItem } from '../../types/hallway';
 
-export default function MyActions() {
+export default function MyActions({ compactRail = false }: { compactRail?: boolean }) {
   const { currentUser } = useApp();
   const modes = homeViewModes(currentUser);
   const showTeam = modes.includes('team');
@@ -49,8 +49,16 @@ export default function MyActions() {
 
   return (
     <>
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800/90 rounded-2xl p-5 shadow-xs">
-        <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100 dark:border-slate-800 gap-2">
+      <div
+        className={`bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800/90 rounded-2xl shadow-xs ${
+          compactRail ? 'p-2.5' : 'p-5'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between border-b border-slate-100 dark:border-slate-800 gap-2 ${
+            compactRail ? 'mb-1.5 pb-1.5' : 'mb-3 pb-2'
+          }`}
+        >
           <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 shrink-0">
             <CheckCircle className="w-4 h-4" />
             <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200 font-sans">
@@ -141,14 +149,14 @@ export default function MyActions() {
         </div>
 
         {loading ? (
-          <CorridorSkeleton rows={2} />
+          <CorridorSkeleton rows={compactRail ? 1 : 2} />
         ) : (
           <>
             <CorridorBanner error={error} />
-            <div className="space-y-2.5">
+            <div className={compactRail ? 'space-y-1' : 'space-y-2.5'}>
               {countedGroups.length === 0 ? (
-                <div className="py-2">
-                  <div className="text-center py-3">
+                <div className={compactRail ? 'py-0.5' : 'py-2'}>
+                  <div className={`text-center ${compactRail ? 'py-1.5' : 'py-3'}`}>
                     <p className="text-xs font-medium text-slate-400">
                       {data?.feedError || error
                         ? data?.message ||
@@ -296,11 +304,13 @@ export default function MyActions() {
                 </>
               ) : (
                 <>
-                  {countedGroups.map((item) => (
+                  {(compactRail ? countedGroups.slice(0, 3) : countedGroups).map((item) => (
                     <div
                       key={item.id}
                       onClick={() => setSelectedGroup(item)}
-                      className="flex items-center justify-between p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors border border-transparent hover:border-slate-100 dark:hover:border-slate-800"
+                      className={`flex items-center justify-between rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors border border-transparent hover:border-slate-100 dark:hover:border-slate-800 ${
+                        compactRail ? 'px-1.5 py-1.5' : 'p-2.5'
+                      }`}
                     >
                       <div className="flex items-center gap-2 text-xs min-w-0">
                         <span className="text-slate-400 shrink-0">

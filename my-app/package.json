@@ -23,9 +23,13 @@
     "test:design-registry": "node --experimental-strip-types src/lib/designActionsRegistry.test.mjs",
     "test:author-role": "node src/lib/hallwayAuthorRole.test.mjs",
     "test:announcement-reactions": "node src/lib/announcementReactions.test.mjs",
-    "test:crm-login-eligibility": "node src/lib/hallwayCrmLoginEligibility.test.mjs"
+    "test:crm-login-eligibility": "node src/lib/hallwayCrmLoginEligibility.test.mjs",
+    "test:campaign-schedule": "npx --yes tsx src/lib/campaignSchedule.test.mjs",
+    "test:s3-campaign-key": "npx --yes tsx src/lib/s3CampaignKey.test.mjs",
+    "test:home-layout": "npx --yes tsx src/lib/hallwayHomeLayout.test.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
     "canvas-confetti": "^1.9.4",
     "clsx": "^2.1.1",
     "lucide-react": "^1.40.0",

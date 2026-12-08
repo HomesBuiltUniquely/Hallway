@@ -71,13 +71,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] dark:bg-[#060B13] text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors duration-200">
+    <div className="flex min-h-screen flex-col bg-[#F1F5F9] font-sans text-slate-900 transition-colors duration-200 [overscroll-behavior-x:none] dark:bg-[#060B13] dark:text-slate-100">
       <Sidebar />
       <Header />
-      <main className={`flex-1 pt-16 transition-all duration-300 ease-in-out ${
-        isExpanded ? 'pl-[240px]' : 'pl-[76px]'
-      }`}>
-        <div className="max-w-[1440px] mx-auto p-5 sm:p-6 lg:p-7">
+      <main
+        className={`flex-1 pt-16 transition-all duration-300 ease-in-out [overscroll-behavior-x:none] ${
+          isExpanded ? 'pl-[240px]' : 'pl-[76px]'
+        }`}
+      >
+        <div className="mx-auto max-w-[1440px] p-5 sm:p-6 lg:p-7">
           {children}
         </div>
       </main>

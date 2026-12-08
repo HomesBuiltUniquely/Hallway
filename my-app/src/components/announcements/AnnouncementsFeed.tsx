@@ -11,6 +11,7 @@ import {
 } from '../../lib/hallwayWeeklyPerformer';
 import { sortFeedPostsNewestFirst } from '../../lib/hallwayFeedSort';
 import { isTopPerformerFeedPost } from '../../lib/hallwayFeedPerformers';
+import { homeMainRailScrollClass, homeRailScrollClass } from '../../lib/hallwayHomeLayout';
 
 type TagFilter = 'ALL' | 'DEALS' | 'ANNOUNCEMENTS' | 'PERFORMERS' | 'MILESTONES';
 
@@ -20,9 +21,15 @@ type TagFilter = 'ALL' | 'DEALS' | 'ANNOUNCEMENTS' | 'PERFORMERS' | 'MILESTONES'
  */
 export default function AnnouncementsFeed({
   compact = false,
+  variant = 'default',
+  fillHeight = false,
 }: {
   compact?: boolean;
+  variant?: 'default' | 'homeRail';
+  /** Parent locked height to right rail — feed flex-fills so bottoms align */
+  fillHeight?: boolean;
 }) {
+  const isHomeRail = variant === 'homeRail' && compact;
   const { announcementPosts, announcementsLoading, searchQuery, setSearchQuery } = useApp();
   const [tagFilter, setTagFilter] = useState<TagFilter>('ALL');
 
@@ -124,8 +131,16 @@ export default function AnnouncementsFeed({
   }, [sortedAnnouncements.length]);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div
+      className={
+        isHomeRail
+          ? fillHeight
+            ? 'flex h-full min-h-0 w-full flex-col gap-3'
+            : 'flex min-h-0 w-full flex-col gap-3'
+          : 'space-y-4'
+      }
+    >
+      <div className="flex shrink-0 flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div className="flex items-center flex-wrap gap-1.5">
           {visibleTabs.map((tab) => (
             <button
@@ -162,13 +177,17 @@ export default function AnnouncementsFeed({
       <div
         className={
           compact
-            ? 'flex w-full flex-col gap-5 max-h-[42rem] overflow-x-hidden overflow-y-auto pr-1 scroll-smooth'
+            ? isHomeRail
+              ? fillHeight
+                ? `flex min-h-0 w-full flex-1 flex-col gap-3 ${homeRailScrollClass}`
+                : `flex min-h-0 w-full flex-col gap-3 ${homeRailScrollClass} ${homeMainRailScrollClass}`
+              : `flex w-full flex-col gap-5 scroll-smooth ${homeRailScrollClass} ${homeMainRailScrollClass}`
             : 'flex w-full flex-col gap-5'
         }
       >
         {sortedAnnouncements.map((post) => (
           <div id={`announcement-${post.id}`} key={post.id}>
-            <HubLiveFeedCard post={post} />
+            <HubLiveFeedCard post={post} compact={isHomeRail} />
           </div>
         ))}
       </div>

@@ -457,10 +457,10 @@ export function generateCrmAnnouncements({
         : kind === 'monthly' ||
             item.title?.toLowerCase().includes('month’s top performer') ||
             item.title?.toLowerCase().includes("month's top performer")
-          ? 'This Month’s Top Performer'
+        ? 'This Month’s Top Performer'
           : kind === 'milestone'
             ? item.title || 'Company crossed ₹1 Cr this month'
-            : item.title;
+        : item.title;
 
     const content =
       kind === 'weekly'

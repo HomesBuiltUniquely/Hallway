@@ -89,6 +89,12 @@
   font-family: var(--font-manrope), 'Manrope', sans-serif;
 }
 
+html,
+body {
+  /* Kill Chrome/Edge trackpad swipe → browser back/forward while using home carousels */
+  overscroll-behavior-x: none;
+}
+
 html, body, input, button, select, textarea {
   font-family: var(--font-manrope), 'Manrope', sans-serif;
   font-optical-sizing: auto;
@@ -166,8 +172,8 @@ html, body, input, button, select, textarea {
   top: 14%;
   width: 6.25rem;
   height: 6.25rem;
-  opacity: 0.16;
-  transform: translate(28%, 10%) scale(0.98) rotate(-2deg);
+  opacity: 0.1;
+  transform: translate(36%, 28%) scale(0.92) rotate(-2deg);
   /* Play once on mount — infinite loops read as “loading” on the home feed */
   animation: hub-rail-bg-fly 2.8s ease-in-out 1 both;
 }
@@ -705,6 +711,243 @@ html, body, input, button, select, textarea {
   .hub-keyrack-swing,
   .hub-keyrack-fade,
   .hub-keyrack-tab-fill { animation: none; }
+}
+
+/* Home feed + campaign rails — match reference scrollbar-width: thin */
+.home-rail-scroll {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: rgba(100, 116, 139, 0.55) transparent;
+}
+
+/* Active campaigns — finger / trackpad horizontal peek (no arrows, no dots) */
+.campaign-peek-frame {
+  --peek-pad: 12%;
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  border: 1px solid rgb(226 232 240);
+  background: rgb(241 245 249);
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  user-select: none;
+  outline: none;
+  cursor: grab;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  container-type: inline-size;
+  container-name: campaign-peek;
+}
+.campaign-peek-frame::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.campaign-peek-frame:active {
+  cursor: grabbing;
+}
+.dark .campaign-peek-frame {
+  border-color: rgb(51 65 85);
+  background: rgb(15 23 42);
+}
+
+.campaign-peek-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  width: max-content;
+  min-height: 100%;
+  padding-inline: var(--peek-pad);
+  box-sizing: border-box;
+}
+
+.campaign-peek-slide {
+  flex: none;
+  /* Sized against the frame so peeks stay visible without wasting vertical space */
+  width: min(82cqw, 24rem);
+  height: calc(100% - 6px);
+  position: relative;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgb(226 232 240);
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+  transform: scale(0.94);
+  opacity: 0.62;
+  cursor: pointer;
+  transition:
+    transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.35s,
+    box-shadow 0.35s;
+}
+.dark .campaign-peek-slide {
+  background: rgb(51 65 85);
+}
+.campaign-peek-slide.is-on {
+  transform: scale(1);
+  opacity: 1;
+  box-shadow: 0 6px 16px rgba(31, 42, 68, 0.22);
+}
+.dark .campaign-peek-slide.is-on {
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+
+/* Soft fill for letterbox gutters (same creative, blurred + covered @ 40%) */
+.campaign-peek-blur {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  transform: scale(1.18);
+  filter: blur(0px) saturate(0.00);
+  opacity: 0.4;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Sharp creative on top — full image, no crop */
+.campaign-peek-fg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Subtle vignette so Live badge stays readable on bright blur */
+.campaign-peek-slide::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(15, 23, 42, 0.12) 0%,
+    transparent 28%,
+    transparent 100%
+  );
+}
+
+.campaign-peek-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  height: 100%;
+  width: 100%;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 0.75rem;
+  background: linear-gradient(135deg, #ef0101, #7a0000);
+}
+
+.campaign-peek-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #fff;
+  color: #e5303a;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 12px;
+  opacity: 0;
+  transition: opacity 0.25s;
+  pointer-events: none;
+}
+.campaign-peek-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e5303a;
+}
+.campaign-peek-slide.is-on .campaign-peek-badge {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .campaign-peek-frame {
+    scroll-behavior: auto;
+  }
+  .campaign-peek-slide,
+  .campaign-peek-badge {
+    transition: none !important;
+  }
+  .campaign-peek-blur {
+    transform: none;
+    filter: blur(14px);
+  }
+}
+
+/* Campaign cover-flow viewer (reference hallway_cover_flow.html) */
+.campaign-cf-item {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -50%) translateX(calc(var(--cf-o, 0) * 62%))
+    scale(calc(1 - 0.2 * var(--cf-a, 0)));
+  filter: brightness(calc(1 - 0.34 * var(--cf-a, 0))) blur(calc(var(--cf-a, 0) * 1.2px));
+  transition:
+    transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.5s,
+    filter 0.5s;
+  cursor: pointer;
+  z-index: calc(10 - var(--cf-a, 0));
+}
+
+.campaign-cf-item.campaign-cf-far {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.campaign-cf-stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* Slightly higher than 50% so a taller hero still clears bottom captions */
+  top: 44%;
+  height: 0;
+}
+
+.campaign-cf-hero {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(84vw, 960px);
+  max-height: min(68vh, 720px);
+  border-radius: 16px;
+  object-fit: contain;
+  background: rgba(15, 23, 42, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .campaign-cf-item {
+    transition: none;
+  }
 }
 
 /* Custom Scrollbar */

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import mysql, { Pool } from 'mysql2/promise';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -246,7 +247,85 @@ async function migrateTimestampWallsToDatetime(pool: ReturnType<typeof getPool>)
   }
 }
 
-/** Upgrade legacy single-row-per-booking celebrations to token + booking_confirmed milestones. */
+/** Ensure modern campaign columns exist; drop unused legacy voucher fields. */
+async function migrateActiveCampaignColumns(pool: ReturnType<typeof getPool>): Promise<void> {
+  const additions: [string, string][] = [
+    ['image_url', 'VARCHAR(2048) NULL'],
+    ['subtitle', 'VARCHAR(512) NULL'],
+    ['button_link', 'VARCHAR(1024) NULL'],
+    ['starts_at', 'DATE NULL'],
+    ['ends_at', 'DATE NULL'],
+    ['audience', "VARCHAR(64) NOT NULL DEFAULT 'All hubs'"],
+    ['sort_order', 'INT NOT NULL DEFAULT 0'],
+    ['created_at', 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP'],
+  ];
+  for (const [col, def] of additions) {
+    try {
+      await pool.query(`ALTER TABLE active_campaign ADD COLUMN ${col} ${def}`);
+    } catch {
+      /* column exists */
+    }
+  }
+
+  // One-time copy from old voucher columns → subtitle / ends_at / audience (if still present)
+  try {
+    const [cols] = await pool.query<any[]>(
+      `SELECT COLUMN_NAME AS name
+       FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'active_campaign'`
+    );
+    const names = new Set(
+      (Array.isArray(cols) ? cols : []).map((c) => String(c.name || c.COLUMN_NAME || ''))
+    );
+    const has = (...c: string[]) => c.every((x) => names.has(x));
+
+    if (has('description') || has('target_date') || has('branch_name')) {
+      await pool.query(`
+        UPDATE active_campaign SET
+          subtitle = COALESCE(
+            NULLIF(TRIM(subtitle), ''),
+            ${has('description') ? 'description' : 'NULL'}
+          ),
+          ends_at = COALESCE(
+            ends_at,
+            ${has('target_date') ? 'DATE(target_date)' : 'NULL'}
+          ),
+          audience = CASE
+            WHEN TRIM(COALESCE(audience, '')) = '' THEN
+              ${
+                has('branch_name')
+                  ? `CASE WHEN TRIM(COALESCE(branch_name, '')) <> '' THEN TRIM(branch_name) ELSE 'All hubs' END`
+                  : `'All hubs'`
+              }
+            ELSE audience
+          END
+      `);
+    }
+
+    // Legacy single-campaign voucher fields — unused by the image rail
+    for (const col of [
+      'branch_name',
+      'description',
+      'voucher_code',
+      'discount_percent',
+      'target_date',
+    ]) {
+      if (!names.has(col)) continue;
+      try {
+        await pool.query(`ALTER TABLE active_campaign DROP COLUMN ${col}`);
+      } catch (err) {
+        console.warn(
+          `[hallway] active_campaign DROP ${col} skipped:`,
+          (err as Error)?.message || err
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[hallway] active_campaign legacy cleanup skipped:', (err as Error)?.message);
+  }
+}
+
 async function migrateCelebrationMilestones(pool: ReturnType<typeof getPool>): Promise<void> {
   try {
     await pool.query(
@@ -311,12 +390,15 @@ export async function ensureHallwaySchema(): Promise<void> {
       CREATE TABLE IF NOT EXISTS active_campaign (
         id VARCHAR(191) PRIMARY KEY,
         title VARCHAR(512) NOT NULL,
-        branch_name VARCHAR(255) NULL,
-        description MEDIUMTEXT NULL,
-        voucher_code VARCHAR(128) NULL,
-        discount_percent VARCHAR(64) NULL,
-        target_date DATETIME NULL,
+        subtitle VARCHAR(512) NULL,
+        image_url VARCHAR(2048) NULL,
+        button_link VARCHAR(1024) NULL,
+        starts_at DATE NULL,
+        ends_at DATE NULL,
+        audience VARCHAR(64) NOT NULL DEFAULT 'All hubs',
+        sort_order INT NOT NULL DEFAULT 0,
         is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
@@ -393,6 +475,7 @@ export async function ensureHallwaySchema(): Promise<void> {
       }
     }
   await migrateCelebrationMilestones(pool);
+    await migrateActiveCampaignColumns(pool);
   })().catch((err) => {
     _schemaReady = null;
     throw err;
@@ -1541,131 +1624,253 @@ export async function deleteComment(announcementId: string, commentId: string): 
 export type HallwayActiveCampaign = {
   id: string;
   title: string;
-  branchName: string;
-  description: string;
-  voucherCode: string;
-  discountPercent: string;
-  targetDate: string;
+  subtitle: string;
+  imageUrl: string;
+  buttonLink: string;
+  startsAt: string;
+  endsAt: string;
+  audience: string;
+  sortOrder: number;
   isActive: boolean;
 };
 
-/** One company-wide campaign. Admins publish it; nothing is seeded. */
-const COMPANY_CAMPAIGN_ID = 'camp-company-active';
-
-/** The old starter row. Drop it so a real admin publish is the only campaign. */
-function isLegacySeedCampaign(row: {
-  title?: string;
-  voucher_code?: string;
-  description?: string;
-}): boolean {
+/** Old demo seed row — remove if still present. */
+function isLegacySeedCampaign(row: { title?: string; id?: string }): boolean {
   const title = String(row.title || '').trim();
-  const voucher = String(row.voucher_code || '').trim();
-  const description = String(row.description || '');
+  const id = String(row.id || '').trim();
   return (
-    title === 'Indiranagar Launch Boost' &&
-    voucher === 'INDIRA10' &&
-    description.includes('new Indiranagar branch before Sunday night')
+    title === 'Indiranagar Launch Boost' ||
+    id === 'camp-company-active'
   );
+}
+
+function formatDateColumn(raw: unknown): string {
+  if (!raw) return '';
+  if (raw instanceof Date) {
+    return raw.toISOString().slice(0, 10);
+  }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function rowToCampaign(row: any): HallwayActiveCampaign {
   return {
     id: row.id,
     title: row.title || '',
-    branchName: row.branch_name || '',
-    description: row.description || '',
-    voucherCode: row.voucher_code || '',
-    discountPercent: row.discount_percent || '',
-    targetDate: row.target_date ? new Date(row.target_date).toISOString() : '',
+    subtitle: row.subtitle || '',
+    imageUrl: row.image_url || '',
+    buttonLink: row.button_link || '',
+    startsAt: formatDateColumn(row.starts_at),
+    endsAt: formatDateColumn(row.ends_at),
+    audience: row.audience || 'All hubs',
+    sortOrder: Number(row.sort_order) || 0,
     isActive: Boolean(row.is_active),
   };
 }
 
-/** The published company campaign, or null when an admin has not set one. */
-export async function getActiveCampaign(): Promise<HallwayActiveCampaign | null> {
-  const pool = getPool();
-  await ensureHallwaySchema();
+async function purgeLegacySeedCampaigns(pool: ReturnType<typeof getPool>): Promise<void> {
   const [existing] = await pool.query<any[]>('SELECT * FROM active_campaign');
   for (const row of existing) {
     if (isLegacySeedCampaign(row)) {
       await pool.query('DELETE FROM active_campaign WHERE id = ?', [row.id]);
     }
   }
-
-  const [rows] = await pool.query<any[]>(
-    `SELECT * FROM active_campaign
-     WHERE is_active = 1
-     ORDER BY (id = ?) DESC, updated_at DESC
-     LIMIT 1`,
-    [COMPANY_CAMPAIGN_ID]
-  );
-  if (rows.length === 0) return null;
-  const campaign = rowToCampaign(rows[0]);
-  if (campaign.targetDate) {
-    const end = new Date(campaign.targetDate);
-    if (!Number.isNaN(end.getTime()) && end.getTime() < Date.now()) {
-      await pool.query(
-        `UPDATE active_campaign SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [campaign.id]
-      );
-      return { ...campaign, isActive: false };
-    }
-  }
-  return campaign;
 }
 
-/** Publish the one company campaign. Admin saves replace this row and turn it on. */
-export async function upsertActiveCampaign(
-  data: Partial<HallwayActiveCampaign> & { title?: string }
-): Promise<HallwayActiveCampaign> {
+function campaignMaxTotal(): number {
+  const n = Number(process.env.CAMPAIGN_MAX_TOTAL);
+  return Number.isFinite(n) && n > 0 ? n : 100;
+}
+
+function campaignMaxLive(): number {
+  const n = Number(process.env.CAMPAIGN_MAX_LIVE);
+  return Number.isFinite(n) && n > 0 ? n : 25;
+}
+
+export async function listAllCampaigns(): Promise<HallwayActiveCampaign[]> {
+  const pool = getPool();
+  await ensureHallwaySchema();
+  await purgeLegacySeedCampaigns(pool);
+  const [rows] = await pool.query<any[]>(
+    `SELECT * FROM active_campaign ORDER BY sort_order DESC, updated_at DESC, created_at DESC`
+  );
+  return rows.map(rowToCampaign);
+}
+
+export async function getCampaignById(id: string): Promise<HallwayActiveCampaign | null> {
+  const pool = getPool();
+  await ensureHallwaySchema();
+  const [rows] = await pool.query<any[]>('SELECT * FROM active_campaign WHERE id = ? LIMIT 1', [
+    id,
+  ]);
+  if (!rows.length) return null;
+  return rowToCampaign(rows[0]);
+}
+
+export type CreateCampaignInput = {
+  title: string;
+  subtitle?: string;
+  imageUrl: string;
+  buttonLink?: string;
+  startsAt?: string;
+  endsAt?: string;
+  audience?: string;
+  isActive?: boolean;
+  sortOrder?: number;
+};
+
+export async function createCampaign(data: CreateCampaignInput): Promise<HallwayActiveCampaign> {
   const pool = getPool();
   await ensureHallwaySchema();
   const title = String(data.title || '').trim();
-  if (!title) {
-    throw new Error('Campaign title is required');
+  if (!title) throw new Error('Campaign title is required');
+  const imageUrl = String(data.imageUrl || '').trim();
+  if (!imageUrl) throw new Error('Campaign image is required');
+
+  const [countRows] = await pool.query<any[]>('SELECT COUNT(*) AS n FROM active_campaign');
+  const total = Number(countRows[0]?.n) || 0;
+  if (total >= campaignMaxTotal()) {
+    throw new Error(`Campaign limit reached (max ${campaignMaxTotal()})`);
   }
 
-  const [rows] = await pool.query<any[]>(
-    'SELECT * FROM active_campaign WHERE id = ? LIMIT 1',
-    [COMPANY_CAMPAIGN_ID]
+  const isActive = data.isActive !== false;
+  if (isActive) {
+    const [liveRows] = await pool.query<any[]>(
+      'SELECT COUNT(*) AS n FROM active_campaign WHERE is_active = 1'
+    );
+    if ((Number(liveRows[0]?.n) || 0) >= campaignMaxLive()) {
+      throw new Error(`Too many live campaigns (max ${campaignMaxLive()})`);
+    }
+  }
+
+  const id = `camp-${randomUUID()}`;
+  const { validateHttpsButtonLink, normalizeCampaignAudience } = await import(
+    './campaignSchedule'
   );
-  const current = rows[0] ? rowToCampaign(rows[0]) : null;
-  const next: HallwayActiveCampaign = {
-    id: COMPANY_CAMPAIGN_ID,
-    title,
-    branchName: (data.branchName ?? current?.branchName ?? '').trim(),
-    description: (data.description ?? current?.description ?? '').trim(),
-    voucherCode: (data.voucherCode ?? current?.voucherCode ?? '').trim(),
-    discountPercent: (data.discountPercent ?? current?.discountPercent ?? '').trim(),
-    targetDate: data.targetDate || current?.targetDate || '',
-    isActive: data.isActive !== false,
-  };
+  const buttonLink = data.buttonLink ? validateHttpsButtonLink(data.buttonLink) : '';
+  const audience = normalizeCampaignAudience(data.audience);
+  const startsAt = formatDateColumn(data.startsAt);
+  const endsAt = formatDateColumn(data.endsAt);
 
   await pool.query(
     `INSERT INTO active_campaign (
-      id, title, branch_name, description, voucher_code, discount_percent, target_date, is_active
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      title = VALUES(title),
-      branch_name = VALUES(branch_name),
-      description = VALUES(description),
-      voucher_code = VALUES(voucher_code),
-      discount_percent = VALUES(discount_percent),
-      target_date = VALUES(target_date),
-      is_active = VALUES(is_active)`,
+      id, title, subtitle, image_url, button_link, starts_at, ends_at, audience, sort_order, is_active
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      next.id,
-      next.title,
-      next.branchName,
-      next.description,
-      next.voucherCode,
-      next.discountPercent,
-      next.targetDate ? new Date(next.targetDate) : null,
-      next.isActive ? 1 : 0,
+      id,
+      title.slice(0, 512),
+      String(data.subtitle || '').trim().slice(0, 512),
+      imageUrl.slice(0, 2048),
+      buttonLink ? buttonLink.slice(0, 1024) : null,
+      startsAt || null,
+      endsAt || null,
+      audience,
+      Number(data.sortOrder) || 0,
+      isActive ? 1 : 0,
     ]
   );
-  await pool.query('DELETE FROM active_campaign WHERE id <> ?', [COMPANY_CAMPAIGN_ID]);
 
-  return next;
+  const created = await getCampaignById(id);
+  if (!created) throw new Error('Failed to create campaign');
+  return created;
 }
 
+export type UpdateCampaignInput = Partial<{
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  buttonLink: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  audience: string;
+  isActive: boolean;
+  sortOrder: number;
+}>;
+
+export async function updateCampaign(
+  id: string,
+  data: UpdateCampaignInput
+): Promise<HallwayActiveCampaign | null> {
+  const pool = getPool();
+  await ensureHallwaySchema();
+  const current = await getCampaignById(id);
+  if (!current) return null;
+
+  if (data.isActive === true && !current.isActive) {
+    const [liveRows] = await pool.query<any[]>(
+      'SELECT COUNT(*) AS n FROM active_campaign WHERE is_active = 1'
+    );
+    if ((Number(liveRows[0]?.n) || 0) >= campaignMaxLive()) {
+      throw new Error(`Too many live campaigns (max ${campaignMaxLive()})`);
+    }
+  }
+
+  const { validateHttpsButtonLink, normalizeCampaignAudience } = await import(
+    './campaignSchedule'
+  );
+
+  const title =
+    data.title !== undefined ? String(data.title).trim().slice(0, 512) : current.title;
+  if (!title) throw new Error('Campaign title is required');
+
+  let buttonLink = current.buttonLink;
+  if (data.buttonLink !== undefined) {
+    const raw = data.buttonLink;
+    buttonLink = raw ? validateHttpsButtonLink(raw) : '';
+  }
+
+  const imageUrl =
+    data.imageUrl !== undefined ? String(data.imageUrl).trim().slice(0, 2048) : current.imageUrl;
+  const subtitle =
+    data.subtitle !== undefined
+      ? String(data.subtitle).trim().slice(0, 512)
+      : current.subtitle;
+  const audience =
+    data.audience !== undefined
+      ? normalizeCampaignAudience(data.audience)
+      : normalizeCampaignAudience(current.audience);
+  const startsAt =
+    data.startsAt !== undefined ? formatDateColumn(data.startsAt) : current.startsAt;
+  const endsAt = data.endsAt !== undefined ? formatDateColumn(data.endsAt) : current.endsAt;
+  const sortOrder =
+    data.sortOrder !== undefined ? Number(data.sortOrder) || 0 : current.sortOrder;
+  const isActive = data.isActive !== undefined ? data.isActive : current.isActive;
+
+  await pool.query(
+    `UPDATE active_campaign SET
+      title = ?,
+      subtitle = ?,
+      image_url = ?,
+      button_link = ?,
+      starts_at = ?,
+      ends_at = ?,
+      audience = ?,
+      sort_order = ?,
+      is_active = ?
+    WHERE id = ?`,
+    [
+      title,
+      subtitle,
+      imageUrl || null,
+      buttonLink || null,
+      startsAt || null,
+      endsAt || null,
+      audience,
+      sortOrder,
+      isActive ? 1 : 0,
+      id,
+    ]
+  );
+
+  return getCampaignById(id);
+}
+
+export async function deleteCampaign(id: string): Promise<boolean> {
+  const pool = getPool();
+  await ensureHallwaySchema();
+  const [result] = await pool.query('DELETE FROM active_campaign WHERE id = ?', [id]);
+  const header = result as { affectedRows?: number };
+  return (header?.affectedRows ?? 0) > 0;
+}

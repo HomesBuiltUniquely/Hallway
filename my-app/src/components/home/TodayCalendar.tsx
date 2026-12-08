@@ -19,7 +19,7 @@ import { formatExactDateIst, formatIsoDateIst, formatPersonName } from '../../li
 import { CorridorBanner, CorridorSkeleton } from '../hallway/CorridorGate';
 import type { HallwayTodayEvent } from '../../types/hallway';
 
-export default function TodayCalendar() {
+export default function TodayCalendar({ compactRail = false }: { compactRail?: boolean }) {
   const { currentUser } = useApp();
   const modes = homeViewModes(currentUser);
   const showTeam = modes.includes('team');
@@ -64,8 +64,16 @@ export default function TodayCalendar() {
 
   return (
     <>
-      <div className="bg-white dark:bg-panel border border-slate-200/90 dark:border-surface-warm/50 rounded-2xl p-5 shadow-sm">
-        <div className="flex items-center justify-between gap-2 mb-3 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+      <div
+        className={`bg-white dark:bg-panel border border-slate-200/90 dark:border-surface-warm/50 rounded-2xl shadow-sm ${
+          compactRail ? 'p-2.5' : 'p-5'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 ${
+            compactRail ? 'mb-1.5 pb-1.5' : 'mb-3 pb-2.5'
+          }`}
+        >
           <div className="flex items-center gap-2 shrink-0 min-w-0">
             <span className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-white">
               TODAY
@@ -204,14 +212,17 @@ export default function TodayCalendar() {
                     onOpenCalendar={() => setShowModal(true)}
                     presales={presalesToday}
                     isDesign={isDesign}
+                    dense={compactRail}
                   />
                 ))}
                 {events.length > 3 ? (
-                  <div className="pt-2 text-right">
+                  <div className={`text-right ${compactRail ? 'pt-0.5' : 'pt-2'}`}>
                     <button
                       type="button"
                       onClick={() => setShowModal(true)}
-                      className="text-xs font-semibold text-brand hover:underline cursor-pointer inline-flex items-center gap-1"
+                      className={`font-semibold text-brand hover:underline cursor-pointer inline-flex items-center gap-1 ${
+                        compactRail ? 'text-[11px]' : 'text-xs'
+                      }`}
                     >
                       <span>+{events.length - 3} more</span>
                       <ArrowRight className="w-3 h-3" />
@@ -407,12 +418,14 @@ function CompactMeetingRow({
   onOpenCalendar,
   presales,
   isDesign,
+  dense = false,
 }: {
   ev: HallwayTodayEvent;
   isLast: boolean;
   onOpenCalendar: () => void;
   presales?: boolean;
   isDesign?: boolean;
+  dense?: boolean;
 }) {
   const isTimeNotSet = !ev.time || ev.time === 'Time not set' || ev.time.toLowerCase().includes('not set');
   const startTime = isTimeNotSet ? 'Time not set' : ev.time ? ev.time.split('–')[0].split('-')[0].trim() : '—';
@@ -421,7 +434,11 @@ function CompactMeetingRow({
   const canJoin = !presales && isVirtual && Boolean(ev.linkUrl);
 
   return (
-    <div className="relative flex items-start gap-3 pb-4 last:pb-0">
+    <div
+      className={`relative flex items-start last:pb-0 ${
+        dense ? 'gap-2 pb-1.5' : 'gap-3 pb-4'
+      }`}
+    >
       {!isLast ? (
         <span
           className={`pointer-events-none absolute ${isTimeNotSet ? 'left-[6.1rem]' : 'left-[5.35rem]'
@@ -459,7 +476,7 @@ function CompactMeetingRow({
             {view.peopleLine}
           </p>
         ) : null}
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <div className={`flex flex-wrap items-center gap-1.5 ${dense ? 'mt-1' : 'mt-1.5'}`}>
           <MeetingTypeBadge type={view.meetingType} presales={presales} />
           {ev.stageTag ? (
             <span className="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200/50 dark:border-rose-800/50">

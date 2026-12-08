@@ -118,6 +118,8 @@ type Props = {
   addComment: (postId: string, content: string) => void | Promise<void>;
   likeComment: (postId: string, commentId: string) => void | Promise<void>;
   deleteComment: (postId: string, commentId: string) => Promise<boolean>;
+  /** Home feed density — tighter footer chrome */
+  compact?: boolean;
 };
 
 export default function FeedCardEngagement({
@@ -131,6 +133,7 @@ export default function FeedCardEngagement({
   addComment,
   likeComment,
   deleteComment,
+  compact = false,
 }: Props) {
   const { refreshFeed } = useApp();
   const [engagementPanel, setEngagementPanel] = useState<EngagementPanel>(null);

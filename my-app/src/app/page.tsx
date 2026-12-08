@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getTimeBasedGreeting, getGreetingName, formatExactDateIst } from '../lib/hallwayDisplay';
@@ -11,11 +11,16 @@ import WidgetCampaign from '../components/home/WidgetCampaign';
 import NewPostModal from '../components/home/NewPostModal';
 import { canCreateAnnouncement } from '../lib/permissions';
 
+/** Desktop breakpoint matching Tailwind `lg` — height-sync only side-by-side. */
+const HOME_RAIL_SYNC_MQ = '(min-width: 1024px)';
+
 export default function HomePage() {
   const { currentUser, refreshFeed } = useApp();
   const [isNewPostOpen, setIsNewPostOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [greeting, setGreeting] = useState<string>(() => getTimeBasedGreeting());
+  const rightRailRef = useRef<HTMLDivElement>(null);
+  const [leftRailHeight, setLeftRailHeight] = useState<number | null>(null);
 
   useEffect(() => {
     setGreeting(getTimeBasedGreeting());
@@ -23,6 +28,36 @@ export default function HomePage() {
       setGreeting(getTimeBasedGreeting());
     }, 60_000);
     return () => clearInterval(timer);
+  }, []);
+
+  /**
+   * Pin left feed column height to the right widget stack (Today + Actions + Campaigns).
+   * Feed scrolls inside that height → bottoms stay on one line without mt-auto gaps.
+   */
+  useLayoutEffect(() => {
+    const right = rightRailRef.current;
+    if (!right || typeof window === 'undefined') return;
+
+    const mq = window.matchMedia(HOME_RAIL_SYNC_MQ);
+    const measure = () => {
+      if (!mq.matches) {
+        setLeftRailHeight(null);
+        return;
+      }
+      const h = Math.ceil(right.getBoundingClientRect().height);
+      setLeftRailHeight(h > 0 ? h : null);
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(right);
+    mq.addEventListener('change', measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener('change', measure);
+      window.removeEventListener('resize', measure);
+    };
   }, []);
 
   const handleRefresh = async () => {
@@ -68,18 +103,26 @@ export default function HomePage() {
         </div>
       </div>
 
-      {/* Main 2-Column Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: same announcement cards as /announcements; ~3 visible then scroll */}
-        <div className="lg:col-span-7">
-          <AnnouncementsFeed compact />
+      {/* Main 2-Column Grid — left height synced to right stack on lg+ */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div
+          className="flex min-h-0 flex-col lg:col-span-7"
+          style={
+            leftRailHeight
+              ? { height: leftRailHeight, maxHeight: leftRailHeight }
+              : undefined
+          }
+        >
+          <AnnouncementsFeed compact variant="homeRail" fillHeight={Boolean(leftRailHeight)} />
         </div>
 
-        {/* Right Column: Widgets (5 cols) */}
-        <div className="lg:col-span-5 space-y-4">
-          <WidgetToday />
-          <WidgetActions />
-          <WidgetCampaign />
+        <div
+          ref={rightRailRef}
+          className="flex min-h-0 flex-col gap-2 lg:col-span-5"
+        >
+          <WidgetToday variant="homeRail" />
+          <WidgetActions variant="homeRail" />
+          <WidgetCampaign variant="homeRail" />
         </div>
       </div>
 

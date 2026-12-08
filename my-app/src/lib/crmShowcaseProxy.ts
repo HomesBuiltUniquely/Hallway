@@ -700,23 +700,23 @@ async function getLeaderboardFromBookingDeals(
   const submittedTo = bounds.dateTo ? `${bounds.dateTo}T23:59:59.999+05:30` : undefined;
 
   const buildFromDeals = (periodDeals: Array<{ assign: string; dealValue: number }>) => {
-    const execStats = new Map<
-      number,
-      {
-        executive: (typeof EXECUTIVE_ROSTER)[0];
-        revenue: number;
-        tenPercent: number;
-        bookings: number;
-        leads: number;
-      }
-    >();
+      const execStats = new Map<
+        number,
+        {
+          executive: (typeof EXECUTIVE_ROSTER)[0];
+          revenue: number;
+          tenPercent: number;
+          bookings: number;
+          leads: number;
+        }
+      >();
 
-    for (const exec of EXECUTIVE_ROSTER) {
-      execStats.set(exec.id, {
-        executive: exec,
-        revenue: 0,
-        tenPercent: 0,
-        bookings: 0,
+      for (const exec of EXECUTIVE_ROSTER) {
+        execStats.set(exec.id, {
+          executive: exec,
+          revenue: 0,
+          tenPercent: 0,
+          bookings: 0,
         leads: 0,
       });
     }
@@ -724,137 +724,137 @@ async function getLeaderboardFromBookingDeals(
     for (const d of periodDeals) {
       if (isTestAssignee(String(d.assign || ''))) continue;
       const matched = matchExecutive(d.assign);
-      if (!matched) continue;
-      const stat = execStats.get(matched.id);
+        if (!matched) continue;
+        const stat = execStats.get(matched.id);
       if (!stat) continue;
-      const dealVal = Number(d.dealValue) || 0;
-      stat.revenue += dealVal;
+          const dealVal = Number(d.dealValue) || 0;
+          stat.revenue += dealVal;
       stat.tenPercent += dealVal * 0.1;
-      stat.bookings += 1;
-    }
+          stat.bookings += 1;
+      }
 
-    let individuals = Array.from(execStats.values()).map(
-      ({ executive, revenue, tenPercent, bookings, leads }) => {
-        const conversionRate =
-          leads > 0
-            ? Math.round((bookings / leads) * 1000) / 10
-            : bookings > 0
+      let individuals = Array.from(execStats.values()).map(
+        ({ executive, revenue, tenPercent, bookings, leads }) => {
+          const conversionRate =
+            leads > 0
+              ? Math.round((bookings / leads) * 1000) / 10
+              : bookings > 0
               ? Math.min(25, Math.round((bookings / (bookings + 8)) * 1000) / 10)
               : 0;
 
-        return {
-          id: String(executive.id),
-          userId: executive.id,
-          name: executive.name,
-          role: executive.role,
-          avatar: null,
-          department: 'Sales',
-          branchId: executive.branchId,
-          managerId: executive.managerId,
-          managerName: executive.managerName,
-          revenue,
-          revenueFormatted: formatQuote(revenue),
-          tenPercent,
-          tenPercentFormatted: formatQuote(tenPercent),
-          bookings,
-          conversionRate,
-          trend: 'up' as const,
-        };
+          return {
+            id: String(executive.id),
+            userId: executive.id,
+            name: executive.name,
+            role: executive.role,
+            avatar: null,
+            department: 'Sales',
+            branchId: executive.branchId,
+            managerId: executive.managerId,
+            managerName: executive.managerName,
+            revenue,
+            revenueFormatted: formatQuote(revenue),
+            tenPercent,
+            tenPercentFormatted: formatQuote(tenPercent),
+            bookings,
+            conversionRate,
+            trend: 'up' as const,
+          };
+        }
+      );
+
+      individuals.sort((a, b) => b.revenue - a.revenue || b.bookings - a.bookings);
+      let rank = 1;
+      individuals = individuals.map((ind) => ({
+        ...ind,
+        rank: ind.revenue > 0 || ind.bookings > 0 ? rank++ : null,
+      }));
+
+      const managerMap: Record<
+        string,
+        {
+          id: string;
+          salesManagerId: number;
+          teamName: string;
+          leadName: string;
+          branchId: string;
+          totalRevenueInr: number;
+          tenPercentInr: number;
+          dealsClosed: number;
+          leadsTotal: number;
+        }
+      > = {
+        SARJAPUR: { id: '192', salesManagerId: 192, teamName: 'SARJAPUR — arjun hub', leadName: 'arjun hub', branchId: 'SARJAPUR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
+        HBR: { id: '13', salesManagerId: 13, teamName: 'HBR — Kulwanth P', leadName: 'Kulwanth P', branchId: 'HBR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
+        JP_NAGAR: { id: '143', salesManagerId: 143, teamName: 'JP_NAGAR — marfani hub', leadName: 'marfani hub', branchId: 'JP_NAGAR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
+      };
+
+      for (const ind of individuals) {
+        const t = managerMap[ind.branchId];
+        if (t) {
+          t.totalRevenueInr += ind.revenue;
+          t.tenPercentInr += ind.tenPercent;
+          t.dealsClosed += ind.bookings;
+        }
       }
-    );
 
-    individuals.sort((a, b) => b.revenue - a.revenue || b.bookings - a.bookings);
-    let rank = 1;
-    individuals = individuals.map((ind) => ({
-      ...ind,
-      rank: ind.revenue > 0 || ind.bookings > 0 ? rank++ : null,
-    }));
-
-    const managerMap: Record<
-      string,
-      {
-        id: string;
-        salesManagerId: number;
-        teamName: string;
-        leadName: string;
-        branchId: string;
-        totalRevenueInr: number;
-        tenPercentInr: number;
-        dealsClosed: number;
-        leadsTotal: number;
-      }
-    > = {
-      SARJAPUR: { id: '192', salesManagerId: 192, teamName: 'SARJAPUR — arjun hub', leadName: 'arjun hub', branchId: 'SARJAPUR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
-      HBR: { id: '13', salesManagerId: 13, teamName: 'HBR — Kulwanth P', leadName: 'Kulwanth P', branchId: 'HBR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
-      JP_NAGAR: { id: '143', salesManagerId: 143, teamName: 'JP_NAGAR — marfani hub', leadName: 'marfani hub', branchId: 'JP_NAGAR', totalRevenueInr: 0, tenPercentInr: 0, dealsClosed: 0, leadsTotal: 0 },
-    };
-
-    for (const ind of individuals) {
-      const t = managerMap[ind.branchId];
-      if (t) {
-        t.totalRevenueInr += ind.revenue;
-        t.tenPercentInr += ind.tenPercent;
-        t.dealsClosed += ind.bookings;
-      }
-    }
-
-    let teams = Object.values(managerMap)
-      .map((t) => {
-        const winRate =
+      let teams = Object.values(managerMap)
+        .map((t) => {
+          const winRate =
           t.dealsClosed > 0
-            ? Math.min(25, Math.round((t.dealsClosed / (t.dealsClosed + 15)) * 1000) / 10)
-            : 0;
-        return {
-          id: t.id,
-          salesManagerId: t.salesManagerId,
-          teamName: t.teamName,
-          leadName: t.leadName,
-          avatar: null,
-          department: 'Sales',
-          branchId: t.branchId,
-          totalRevenue: formatQuote(t.totalRevenueInr),
-          totalRevenueInr: t.totalRevenueInr,
-          tenPercentFormatted: formatQuote(t.tenPercentInr),
-          dealsClosed: t.dealsClosed,
-          winRate,
-          trend: 'up' as const,
-        };
-      })
-      .sort((a, b) => b.totalRevenueInr - a.totalRevenueInr);
+              ? Math.min(25, Math.round((t.dealsClosed / (t.dealsClosed + 15)) * 1000) / 10)
+              : 0;
+          return {
+            id: t.id,
+            salesManagerId: t.salesManagerId,
+            teamName: t.teamName,
+            leadName: t.leadName,
+            avatar: null,
+            department: 'Sales',
+            branchId: t.branchId,
+            totalRevenue: formatQuote(t.totalRevenueInr),
+            totalRevenueInr: t.totalRevenueInr,
+            tenPercentFormatted: formatQuote(t.tenPercentInr),
+            dealsClosed: t.dealsClosed,
+            winRate,
+            trend: 'up' as const,
+          };
+        })
+        .sort((a, b) => b.totalRevenueInr - a.totalRevenueInr);
 
-    let tRank = 1;
-    teams = teams.map((tm) => ({
-      ...tm,
-      rank: tm.totalRevenueInr > 0 ? tRank++ : null,
-    }));
+      let tRank = 1;
+      teams = teams.map((tm) => ({
+        ...tm,
+        rank: tm.totalRevenueInr > 0 ? tRank++ : null,
+      }));
 
-    if (branchId) {
-      const normBranch = branchId.toUpperCase() === 'SARJAPURA' ? 'SARJAPUR' : branchId.toUpperCase();
-      individuals = individuals.filter((i) => (i.branchId || '').toUpperCase() === normBranch);
-      teams = teams.filter((t) => (t.branchId || '').toUpperCase() === normBranch);
-    }
-    if (salesManagerId != null && salesManagerId > 0) {
-      individuals = individuals.filter((i) => i.managerId === salesManagerId);
-      teams = teams.filter((t) => t.salesManagerId === salesManagerId);
-    }
+      if (branchId) {
+        const normBranch = branchId.toUpperCase() === 'SARJAPURA' ? 'SARJAPUR' : branchId.toUpperCase();
+        individuals = individuals.filter((i) => (i.branchId || '').toUpperCase() === normBranch);
+        teams = teams.filter((t) => (t.branchId || '').toUpperCase() === normBranch);
+      }
+      if (salesManagerId != null && salesManagerId > 0) {
+        individuals = individuals.filter((i) => i.managerId === salesManagerId);
+        teams = teams.filter((t) => t.salesManagerId === salesManagerId);
+      }
 
     return {
-      period,
-      asOf: new Date().toISOString(),
+        period,
+        asOf: new Date().toISOString(),
       source: 'CRM Booking recognition (IST)',
-      periodWindow: {
+        periodWindow: {
         dateFrom: submittedFrom || null,
         dateTo: submittedTo || null,
         label: bounds.label,
-      },
-      metricDefinitions: {
-        revenue: 'Gross Booking Value',
-        bookings: 'Confirmed Bookings (10%)',
-        conversionRate: 'Win Rate %',
-        teamName: 'Squad',
-      },
-      individuals,
-      teams,
+        },
+        metricDefinitions: {
+          revenue: 'Gross Booking Value',
+          bookings: 'Confirmed Bookings (10%)',
+          conversionRate: 'Win Rate %',
+          teamName: 'Squad',
+        },
+        individuals,
+        teams,
     };
   };
 
@@ -894,11 +894,11 @@ async function getLeaderboardFromBookingDeals(
     }
 
     const responsePayload = buildFromDeals(periodDeals);
-    bookingLeaderboardCache.set(cacheKey, {
-      expiresAt: Date.now() + 30_000,
-      data: responsePayload,
-    });
-    return responsePayload;
+      bookingLeaderboardCache.set(cacheKey, {
+        expiresAt: Date.now() + 30_000,
+        data: responsePayload,
+      });
+      return responsePayload;
   } catch (err) {
     console.warn(`Live Booking Deals fetch fallback for ${period}:`, err);
   }
@@ -1209,7 +1209,7 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       });
     }
 
-    const feed: any[] = [];
+      const feed: any[] = [];
       // Stable IST anchors for the calendar day — never Date.now(), or every poll reshuffles the feed
       const todayIst = istYmdNow(now);
 
@@ -1424,17 +1424,17 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         }
       }
 
-    const resJson = JSON.stringify({
+      const resJson = JSON.stringify({
       source: 'CRM Booking & Token (this month recognition)',
-      feed,
-    });
-    const newBuf = Buffer.from(resJson, 'utf-8');
-    const newAb = newBuf.buffer.slice(newBuf.byteOffset, newBuf.byteOffset + newBuf.byteLength);
-    return {
-      status: 200,
-      contentType: 'application/json',
-      body: newAb,
-    };
+        feed,
+      });
+      const newBuf = Buffer.from(resJson, 'utf-8');
+      const newAb = newBuf.buffer.slice(newBuf.byteOffset, newBuf.byteOffset + newBuf.byteLength);
+      return {
+        status: 200,
+        contentType: 'application/json',
+        body: newAb,
+      };
   } catch (err) {
     console.warn('Failed to sanitize live hallway feed payload:', err);
   }
