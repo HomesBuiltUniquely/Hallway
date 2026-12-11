@@ -1,4 +1,10 @@
 import { getPool } from './db';
+import {
+  loginKeysFromIdentifier,
+  pickCrmLoginUserRow,
+  type CrmLoginUserRow,
+} from './hallwayCrmLoginEligibility';
+import { resolveDualModuleIdentity } from './hallwayLinkedIdentity';
 import { isDesignRole, isSuperAdmin } from './permissions';
 
 export type HallwayPortal = 'crm' | 'design';
@@ -8,6 +14,8 @@ export type HallwayIdentityClass = {
   department: 'Sales' | 'Design';
   role: string;
   source: 'crm_users' | 'crm_designer' | 'designmod_users' | 'hint';
+  accessMode?: 'dual' | 'single';
+  dualModuleAccess?: boolean;
 };
 
 function normRole(role?: string | null): string {
@@ -54,6 +62,24 @@ export async function resolveHallwayIdentity(input: {
 
   if (!email && !username && !name) return null;
 
+  const lookupKey = email || username || name;
+  try {
+    const dual = await resolveDualModuleIdentity(lookupKey);
+    if (dual.dualGranted) {
+      const role = normRole(dual.crmUser?.role) || 'ADMIN';
+      return {
+        portal: 'crm',
+        department: 'Sales',
+        role,
+        source: 'crm_users',
+        accessMode: 'dual',
+        dualModuleAccess: true,
+      };
+    }
+  } catch {
+    /* dual lookup optional */
+  }
+
   const hint = normRole(input.roleHint);
   if (hint && isSalesFamilyRole(hint)) {
     return { portal: 'crm', department: 'Sales', role: hint, source: 'hint' };
@@ -91,21 +117,38 @@ export async function resolveHallwayIdentity(input: {
       }
     }
 
-    // 2) Exact CRM user match — role is source of truth for sales vs design.
-    const [crmUsers]: any = await pool.query(
+    // 2) Exact CRM user match — prefer active + dual-grant row when duplicates exist (e.g. Dorothy).
+    const lookupKeys = loginKeysFromIdentifier(lookupKey);
+    const [crmUsersRaw]: any = await pool.query(
       `
-      SELECT id, email, username, full_name, role
+      SELECT id, email, username, full_name, role, CAST(active AS UNSIGNED) AS active,
+             hallway_dual_module, hallway_dual_home_default
       FROM ${crmDb}.users
       WHERE (? <> '' AND LOWER(TRIM(email)) = ?)
          OR (? <> '' AND LOWER(TRIM(username)) = ?)
          OR (? <> '' AND LOWER(TRIM(username)) = ?)
          OR (? <> '' AND LOWER(TRIM(full_name)) = ?)
+      ORDER BY hallway_dual_module DESC, active DESC
       LIMIT 5
     `,
-      [email, email, username, username, local, local, name, name]
+      [
+        lookupKeys.email,
+        lookupKeys.email,
+        lookupKeys.username,
+        lookupKeys.username,
+        lookupKeys.local,
+        lookupKeys.local,
+        lookupKeys.name,
+        lookupKeys.name,
+      ]
     );
+    const crmUsers: CrmLoginUserRow[] = Array.isArray(crmUsersRaw) ? crmUsersRaw : [];
+    const crmPreferred = pickCrmLoginUserRow(crmUsers, lookupKey);
+    const crmIterate = crmPreferred
+      ? [crmPreferred, ...crmUsers.filter((u) => u.id !== crmPreferred.id)]
+      : crmUsers;
 
-    for (const u of Array.isArray(crmUsers) ? crmUsers : []) {
+    for (const u of crmIterate) {
       const role = normRole(u.role);
       if (isSalesFamilyRole(role)) {
         return { portal: 'crm', department: 'Sales', role, source: 'crm_users' };
@@ -164,8 +207,9 @@ export async function resolveHallwayIdentity(input: {
       }
     }
 
-    if (Array.isArray(crmUsers) && crmUsers.length > 0) {
-      const role = normRole(crmUsers[0].role) || 'SALES_EXECUTIVE';
+    if (crmUsers.length > 0) {
+      const fallback = crmPreferred ?? crmUsers[0];
+      const role = normRole(fallback.role) || 'SALES_EXECUTIVE';
       if (isDesignRole(role) && !isSalesFamilyRole(role)) {
         return { portal: 'design', department: 'Design', role, source: 'crm_users' };
       }

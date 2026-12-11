@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import { CheckCircle, ArrowRight, ShieldCheck, ListOrdered, Zap, AlertTriangle, Clock, ExternalLink } from 'lucide-react';
 import { useActions } from '../../hooks/useActions';
+import { useHomeFeedSource } from '../../hooks/useHomeFeedSource';
+import { HomeFeedSourceToggle } from './HomeFeedSourceToggle';
 import { useApp } from '../../context/AppContext';
 import { getPersonalizedActions } from '../../lib/hallwayPersonalization';
 import {
@@ -10,9 +12,9 @@ import {
   homeViewModes,
   showsPersonalHomeToggle,
   showsScopeToggleStrip,
-  isDesignHomeUser,
   type HallwayHomeViewMode,
 } from '../../lib/hallwayHomePermissions';
+import { corridorActsAsDesign } from '../../lib/hallwayDualHomeFeed';
 import { CorridorBanner, CorridorSkeleton } from '../hallway/CorridorGate';
 import type { HallwayActionGroup, HallwayActionItem } from '../../types/hallway';
 
@@ -26,7 +28,9 @@ export default function MyActions({ compactRail = false }: { compactRail?: boole
   const defaultMode = defaultHomeViewMode(currentUser);
   const [viewMode, setViewMode] = useState<HallwayHomeViewMode>(defaultMode);
   const [selectedGroup, setSelectedGroup] = useState<HallwayActionGroup | null>(null);
-  const { data, loading, error, refetch } = useActions(undefined, viewMode);
+  const { feedSource, setFeedSource, showFeedToggle } = useHomeFeedSource();
+  const designCorridor = corridorActsAsDesign(currentUser, feedSource);
+  const { data, loading, error, refetch } = useActions(undefined, viewMode, feedSource);
 
   const rawGroups = data?.actions || [];
   const groups = data?.scoped
@@ -74,11 +78,23 @@ export default function MyActions({ compactRail = false }: { compactRail?: boole
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
             {!showToggles && showAll && !showTeam && !showPersonal ? (
-              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
-                All ({countBadge(allTotalCount)})
-              </span>
+              <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg text-[10px] font-bold gap-0.5">
+                {showFeedToggle ? (
+                  <HomeFeedSourceToggle
+                    variant="actions"
+                    value={feedSource}
+                    onChange={setFeedSource}
+                  />
+                ) : null}
+                {showFeedToggle ? (
+                  <span className="w-px h-4 bg-slate-300 dark:bg-slate-600 mx-0.5" aria-hidden />
+                ) : null}
+                <span className="px-2 py-0.5 text-slate-600 dark:text-slate-300">
+                  All ({countBadge(allTotalCount)})
+                </span>
+              </div>
             ) : !showToggles && showTeam && !showAll && !showPersonal ? (
               <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
                 Team
@@ -87,8 +103,26 @@ export default function MyActions({ compactRail = false }: { compactRail?: boole
               <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
                 My ({countBadge(myTotalCount)})
               </span>
+            ) : showFeedToggle && !showToggles ? (
+              <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg text-[10px] font-bold">
+                <HomeFeedSourceToggle
+                  variant="actions"
+                  value={feedSource}
+                  onChange={setFeedSource}
+                />
+              </div>
             ) : showToggles && (showPersonal || showTeam || showAll) ? (
               <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg text-[10px] font-bold">
+                {showFeedToggle ? (
+                  <HomeFeedSourceToggle
+                    variant="actions"
+                    value={feedSource}
+                    onChange={setFeedSource}
+                  />
+                ) : null}
+                {showFeedToggle ? (
+                  <span className="w-px h-4 bg-slate-300 dark:bg-slate-600 mx-0.5" aria-hidden />
+                ) : null}
                 {showPersonal && (
                   <button
                     type="button"
@@ -161,7 +195,7 @@ export default function MyActions({ compactRail = false }: { compactRail?: boole
                       {data?.feedError || error
                         ? data?.message ||
                           'My Actions is temporarily unavailable. Try again in a moment.'
-                        : isDesignHomeUser(currentUser) &&
+                        : designCorridor &&
                             !String(currentUser?.role || '')
                               .toUpperCase()
                               .match(/SALES|PRESALES/) &&
@@ -369,7 +403,7 @@ export default function MyActions({ compactRail = false }: { compactRail?: boole
               )}
             </div>
             <p className="text-[10px] text-slate-400 mt-2">
-              {isDesignHomeUser(currentUser) &&
+              {designCorridor &&
               !String(currentUser?.role || '')
                 .toUpperCase()
                 .match(/SALES|PRESALES/)

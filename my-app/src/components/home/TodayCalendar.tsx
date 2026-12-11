@@ -3,17 +3,19 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, ArrowRight, Clock, User, Users, ExternalLink } from 'lucide-react';
 import { useTodayEvents } from '../../hooks/useTodayEvents';
+import { useHomeFeedSource } from '../../hooks/useHomeFeedSource';
+import { HomeFeedSourceToggle } from './HomeFeedSourceToggle';
 import { useApp } from '../../context/AppContext';
 import { getPersonalizedSchedule } from '../../lib/hallwayPersonalization';
 import {
   defaultHomeViewMode,
   homeViewModes,
-  isDesignContributor,
   showsPersonalHomeToggle,
   showsScopeToggleStrip,
   todayCardUi,
   type HallwayHomeViewMode,
 } from '../../lib/hallwayHomePermissions';
+import { corridorActsAsDesign } from '../../lib/hallwayDualHomeFeed';
 import { isPresalesRole } from '../../lib/hallwayRoleMatrix';
 import { formatExactDateIst, formatIsoDateIst, formatPersonName } from '../../lib/hallwayDisplay';
 import { CorridorBanner, CorridorSkeleton } from '../hallway/CorridorGate';
@@ -28,14 +30,15 @@ export default function TodayCalendar({ compactRail = false }: { compactRail?: b
   const showToggles = showsScopeToggleStrip(currentUser);
   const minimalToday = todayCardUi(currentUser) === 'minimal';
   const presalesToday = isPresalesRole(currentUser);
-  const isDesign = isDesignContributor(currentUser);
+  const { feedSource, setFeedSource, showFeedToggle } = useHomeFeedSource();
+  const isDesign = corridorActsAsDesign(currentUser, feedSource);
   const defaultMode = defaultHomeViewMode(currentUser);
   const adminAllOnly = showAll && !showToggles;
   const teamOnly = showTeam && !showAll && !showToggles;
   const personalOnly = showPersonal && !showTeam && !showAll && !showToggles;
   const [showModal, setShowModal] = useState(false);
   const [viewMode, setViewMode] = useState<HallwayHomeViewMode>(defaultMode);
-  const { data, loading, error, refetch } = useTodayEvents(viewMode);
+  const { data, loading, error, refetch } = useTodayEvents(viewMode, feedSource);
 
   // Auto-refresh when IST date rolls over while page is open
   useEffect(() => {
@@ -80,21 +83,63 @@ export default function TodayCalendar({ compactRail = false }: { compactRail?: b
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {adminAllOnly ? (
-              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
-                All Hubs ({countBadge(hubCount)})
-              </span>
+              <div className="flex items-center rounded-lg bg-slate-100/80 dark:bg-surface-muted p-0.5 text-[10px] font-semibold gap-0.5">
+                {showFeedToggle ? (
+                  <HomeFeedSourceToggle
+                    variant="today"
+                    value={feedSource}
+                    onChange={setFeedSource}
+                  />
+                ) : null}
+                {showFeedToggle ? (
+                  <span className="w-px h-4 bg-slate-200 dark:bg-slate-600 mx-0.5" aria-hidden />
+                ) : null}
+                <span className="px-2 py-1 text-slate-600 dark:text-slate-300">
+                  All Hubs ({countBadge(hubCount)})
+                </span>
+              </div>
             ) : teamOnly ? (
               <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
                 {presalesToday ? 'Team callbacks' : 'Team schedule'} ({countBadge(hubCount)})
               </span>
             ) : personalOnly ? (
-              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 px-2 py-1">
-                {presalesToday ? 'My callbacks' : 'My Schedule'} ({countBadge(hubCount)})
-              </span>
+              <div className="flex items-center rounded-lg bg-slate-100/80 dark:bg-surface-muted p-0.5 text-[10px] font-semibold gap-0.5">
+                {showFeedToggle ? (
+                  <HomeFeedSourceToggle
+                    variant="today"
+                    value={feedSource}
+                    onChange={setFeedSource}
+                  />
+                ) : null}
+                {showFeedToggle ? (
+                  <span className="w-px h-4 bg-slate-200 dark:bg-slate-600 mx-0.5" aria-hidden />
+                ) : null}
+                <span className="px-2 py-1 text-slate-600 dark:text-slate-300">
+                  {presalesToday ? 'My callbacks' : 'My Schedule'} ({countBadge(hubCount)})
+                </span>
+              </div>
+            ) : showFeedToggle ? (
+              <div className="flex items-center rounded-lg bg-slate-100/80 dark:bg-surface-muted p-0.5 text-[10px] font-semibold">
+                <HomeFeedSourceToggle
+                  variant="today"
+                  value={feedSource}
+                  onChange={setFeedSource}
+                />
+              </div>
             ) : showToggles ? (
               <div className="flex items-center rounded-lg bg-slate-100/80 dark:bg-surface-muted p-0.5 text-[10px] font-semibold">
+                {showFeedToggle ? (
+                  <HomeFeedSourceToggle
+                    variant="today"
+                    value={feedSource}
+                    onChange={setFeedSource}
+                  />
+                ) : null}
+                {showFeedToggle ? (
+                  <span className="w-px h-4 bg-slate-200 dark:bg-slate-600 mx-0.5" aria-hidden />
+                ) : null}
                 {showPersonal && (
                   <button
                     type="button"

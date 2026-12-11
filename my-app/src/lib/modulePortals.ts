@@ -1,5 +1,9 @@
 import { getCrmSessionSnapshot, getStoredCrmRole, landingPathByRole } from './crmApi';
-import { isSuperAdmin, isRestrictedFromDesign } from './permissions';
+import {
+  canAccessBothAppModules,
+  isSuperAdmin,
+  isRestrictedFromDesign,
+} from './permissions';
 import { LOGIN_CRM_UNAVAILABLE, LOGIN_DESIGN_UNAVAILABLE } from './hallwayAuthMessages';
 
 const DESIGN_HANDOFF_KEY = 'hallway-design-handoff';

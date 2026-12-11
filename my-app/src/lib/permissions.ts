@@ -262,9 +262,16 @@ export function isSalesPortalUser(
  * Design leads / territory managers who login via Design must NOT see CRM.
  */
 export function canAccessBothAppModules(
-  user?: { role?: string; name?: string; email?: string } | null
+  user?: {
+    role?: string;
+    name?: string;
+    email?: string;
+    dualModuleAccess?: boolean;
+  } | null
 ): boolean {
   if (!user) return false;
+  if (user.dualModuleAccess === true) return true;
+  // Temporary fallback until all dual users have CRM.hallway_dual_module seeded in prod.
   const role = (user.role || '').toUpperCase().replace(/[\s-]+/g, '_');
   const name = (user.name || '').toLowerCase().trim();
   const email = (user.email || '').toLowerCase().trim();

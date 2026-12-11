@@ -2,10 +2,8 @@
  * My Actions for Design portal — `GET /api/hallway/actions` when enabled; legacy queue APIs otherwise.
  */
 import { resolveHallwayScope } from './resolveHallwayScope';
-import { isDesignHomeFeedEnabled } from './hallwayFeatureFlags';
 import type { TodayViewer } from './hallwayTodayFromCrm';
 import type { HallwayActionGroup, HallwayActionsResponse, HallwayActionItem } from '../types/hallway';
-import { resolvePortalKind } from './hallwayRoleMatrix';
 import { getPool } from './db';
 import { loadDesignerTrackerActions, loadExceptionScopes } from './designProjectTrackerActions';
 import {
@@ -509,14 +507,7 @@ export async function loadDesignActions(
   viewer?: TodayViewer,
   designSessionId?: string | null
 ): Promise<DesignActionsLoadResult> {
-  if (
-    resolvePortalKind({
-      role: viewer?.role || '',
-      department: viewer?.department || 'Design',
-    }) !== 'design'
-  ) {
-    return { scoped: true, actions: [], dayBasis: 'not design portal' };
-  }
+  // Invoked only when Hallway corridor is Design (incl. dual-module CRM ADMINs on Sales dept).
 
   // 1. Try Design Module live HTTP API if session available
   if (designSessionId) {

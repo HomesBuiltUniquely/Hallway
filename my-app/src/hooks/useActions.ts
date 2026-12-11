@@ -3,9 +3,14 @@
 import { fetchActions } from '../lib/crmApi';
 import { useHallwayQuery } from './useHallwayQuery';
 import { useApp } from '../context/AppContext';
+import type { HallwayHomeFeedSource } from '../lib/hallwayHomeFeed';
 import type { HallwayHomeViewMode } from '../lib/hallwayHomePermissions';
 
-export function useActions(branchId?: string, scope: HallwayHomeViewMode = 'my') {
+export function useActions(
+  branchId?: string,
+  scope: HallwayHomeViewMode = 'my',
+  feedSource: HallwayHomeFeedSource = 'crm'
+) {
   const { currentUser } = useApp();
   const username =
     (currentUser as { username?: string } | null)?.username ||
@@ -23,10 +28,12 @@ export function useActions(branchId?: string, scope: HallwayHomeViewMode = 'my')
         role: currentUser?.role,
         department: currentUser?.department,
         userId: currentUser?.id,
+        feedSource,
       }),
     [
       branchId ?? '',
       scope,
+      feedSource,
       currentUser?.name,
       username,
       currentUser?.email,

@@ -88,29 +88,44 @@ export default function LoginPage() {
       }
 
       const portal = data.portal === 'design' ? 'design' : 'crm';
-      const department = portal === 'design' ? 'Design' : 'Sales';
+      const department =
+        data.department === 'Design' ? 'Design' : portal === 'design' ? 'Design' : 'Sales';
       const user = data.user || {};
       const role = user.role || data.role || (portal === 'design' ? 'DESIGNER' : 'SALES');
+      const isDual = data.accessMode === 'dual';
 
-      if (portal === 'design') {
+      if (data.crmSession?.token) {
+        setCrmSession(data.crmSession.token, data.crmSession.user || user);
+      } else if (!isDual && portal === 'design') {
         clearCrmSession();
-        if (data.designSession?.sessionId && data.designSession?.user) {
-          saveDesignHandoff(data.designSession.user, data.designSession.sessionId);
-        } else {
-          clearDesignHandoff();
-        }
-      } else {
+      }
+
+      if (data.designSession?.sessionId && data.designSession?.user) {
+        saveDesignHandoff(data.designSession.user, data.designSession.sessionId);
+      } else if (!isDual && portal === 'crm') {
         clearDesignHandoff();
-        if (data.crmSession?.token) {
-          setCrmSession(data.crmSession.token, data.crmSession.user || user);
-        }
       }
 
       const designUserId =
-        portal === 'design' && data.designSession?.user?.id != null
+        data.designSession?.user?.id != null
           ? data.designSession.user.id
           : user.id;
-      login(user.email || id, user.name || user.email || id, role, department, designUserId);
+      login(
+        user.email || id,
+        user.name || user.email || id,
+        role,
+        department,
+        designUserId,
+        {
+          portal,
+          accessMode: isDual ? 'dual' : 'single',
+          dualModuleAccess: data.dualModuleAccess === true || isDual,
+          defaultHomeFeed:
+            data.defaultHomeFeed === 'design' || data.defaultHomeFeed === 'crm'
+              ? data.defaultHomeFeed
+              : undefined,
+        }
+      );
 
       if (typeof data.notice === 'string' && data.notice) {
         try {

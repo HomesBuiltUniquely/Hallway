@@ -7,6 +7,9 @@ export interface User {
   email: string;
   department: 'Sales' | 'Design' | 'Operations' | 'HR' | 'Finance';
   isOnline?: boolean;
+  /** Set from login when CRM.hallway_dual_module grant applies. */
+  dualModuleAccess?: boolean;
+  defaultHomeFeed?: 'crm' | 'design';
 }
 
 export interface Comment {

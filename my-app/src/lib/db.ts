@@ -326,6 +326,91 @@ async function migrateActiveCampaignColumns(pool: ReturnType<typeof getPool>): P
   }
 }
 
+let _crmDualSchemaReady: Promise<void> | null = null;
+
+/** CRM.users columns for explicit Hallway dual-module grants (system of record). */
+export async function ensureCrmDualModuleSchema(): Promise<void> {
+  if (_crmDualSchemaReady) return _crmDualSchemaReady;
+  _crmDualSchemaReady = (async () => {
+    const pool = getPool();
+    const crmDb = process.env.CRM_DB_NAME || 'CRM';
+    const table = `${crmDb}.users`;
+    for (const [col, def] of [
+      ['hallway_dual_module', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['hallway_dual_home_default', 'VARCHAR(8) NULL'],
+      ['hallway_dual_last_pair_ok_at', 'DATETIME NULL'],
+    ] as const) {
+      try {
+        await pool.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      } catch {
+        /* column exists */
+      }
+    }
+    try {
+      await pool.query(
+        `
+        UPDATE ${table}
+        SET hallway_dual_module = 1, hallway_dual_home_default = 'crm'
+        WHERE hallway_dual_module = 0
+          AND (
+            LOWER(TRIM(COALESCE(email, ''))) LIKE '%ranjith%'
+            OR LOWER(TRIM(COALESCE(username, ''))) LIKE '%ranjith%'
+            OR LOWER(TRIM(COALESCE(full_name, ''))) LIKE '%ranjith%'
+          )
+        `
+      );
+      await pool.query(
+        `
+        UPDATE ${table}
+        SET hallway_dual_module = 1, hallway_dual_home_default = 'design'
+        WHERE hallway_dual_module = 0
+          AND (
+            LOWER(TRIM(COALESCE(email, ''))) LIKE '%susmita%'
+            OR LOWER(TRIM(COALESCE(username, ''))) LIKE '%susmita%'
+            OR LOWER(TRIM(COALESCE(full_name, ''))) LIKE '%susmita%'
+          )
+        `
+      );
+      // Explicit dual grant (email + username) — new admins like Dorothy; idempotent on restart.
+      const [dorothyResult]: any = await pool.query(
+        `
+        UPDATE ${table}
+        SET hallway_dual_module = 1, hallway_dual_home_default = 'crm'
+        WHERE LOWER(TRIM(COALESCE(email, ''))) = 'dorothy@hubinterior.com'
+          AND LOWER(TRIM(COALESCE(username, ''))) = 'dorothy'
+        `
+      );
+      const dorothyRows = Number(dorothyResult?.affectedRows ?? 0);
+      if (dorothyRows === 0) {
+        console.warn(
+          '[hallway] CRM dual-module: no row for dorothy@hubinterior.com / username Dorothy — grant skipped until row exists'
+        );
+      }
+    } catch (err) {
+      console.warn('[hallway] CRM dual-module seed skipped:', (err as Error)?.message || err);
+    }
+  })().catch((err) => {
+    _crmDualSchemaReady = null;
+    throw err;
+  });
+  return _crmDualSchemaReady;
+}
+
+export async function touchCrmDualPasswordPairOkAt(crmUserId: number): Promise<void> {
+  if (!crmUserId) return;
+  try {
+    await ensureCrmDualModuleSchema();
+    const pool = getPool();
+    const crmDb = process.env.CRM_DB_NAME || 'CRM';
+    await pool.query(
+      `UPDATE ${crmDb}.users SET hallway_dual_last_pair_ok_at = UTC_TIMESTAMP() WHERE id = ? LIMIT 1`,
+      [crmUserId]
+    );
+  } catch (err) {
+    console.warn('[hallway] touchCrmDualPasswordPairOkAt skipped:', (err as Error)?.message || err);
+  }
+}
+
 async function migrateCelebrationMilestones(pool: ReturnType<typeof getPool>): Promise<void> {
   try {
     await pool.query(

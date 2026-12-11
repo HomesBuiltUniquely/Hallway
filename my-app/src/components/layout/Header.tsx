@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Search, Bell, X, Megaphone, Users, Award, Briefcase, Sun, Moon, PanelLeft, LogOut } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { canAccessBothAppModules } from '../../lib/permissions';
 import { usePeople } from '../../hooks/usePeople';
 import { useRecords } from '../../hooks/useRecords';
 import LoginAuthIcon from '../common/LoginAuthIcon';
@@ -444,11 +445,15 @@ export default function Header() {
                     {currentUser.role}
                   </span>
                 )}
-                {currentUser?.department && (
+                {canAccessBothAppModules(currentUser) ? (
+                  <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    CRM + Design
+                  </span>
+                ) : currentUser?.department ? (
                   <span className="px-2 py-0.5 text-[10px] font-semibold rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                     {currentUser.department}
                   </span>
-                )}
+                ) : null}
                 <span className="ml-auto flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   Active

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   User,
   FeedPost,
@@ -84,7 +84,12 @@ function isLegacyCrmAnnouncement(post: { id?: string; title?: string; content?: 
     content.includes('hub crosses')
   );
 }
-import { isDesignRole, isSuperAdmin } from '../lib/permissions';
+import { canAccessBothAppModules, isDesignRole, isSuperAdmin } from '../lib/permissions';
+import { resolveHomeCorridorFeedForUser } from '../lib/hallwayDualHomeFeed';
+import {
+  HALLWAY_HOME_FEED_STORAGE_KEY,
+  type HallwayHomeFeedSource,
+} from '../lib/hallwayHomeFeed';
 import { getPersonalizedActions } from '../lib/hallwayPersonalization';
 import { formatJobRole } from '../lib/hallwayAuthorRole';
 
@@ -256,7 +261,13 @@ interface AppContextType {
     name?: string,
     role?: string,
     department?: User['department'],
-    userId?: string | number
+    userId?: string | number,
+    sessionMeta?: {
+      portal?: 'crm' | 'design';
+      accessMode?: 'dual' | 'single';
+      defaultHomeFeed?: 'crm' | 'design';
+      dualModuleAccess?: boolean;
+    }
   ) => void;
   logout: () => void;
   switchUser: (targetRole?: 'admin' | 'crm' | 'design') => void;
@@ -269,6 +280,9 @@ interface AppContextType {
   setActiveTimeframe: (tf: 'Today' | 'MTD' | 'QTD') => void;
   activeLeaderboardView: 'Individual' | 'Team';
   setActiveLeaderboardView: (v: 'Individual' | 'Team') => void;
+  /** CRM vs Design source for Home Today + My Actions (dual-module users only). */
+  homeCorridorFeed: HallwayHomeFeedSource;
+  setHomeCorridorFeed: (source: HallwayHomeFeedSource) => void;
   simulateDynamicDeal: (params: {
     scenarioNumber: number;
     repName: string;
@@ -363,7 +377,8 @@ function userFromSession(
   name?: string,
   role?: string,
   department: User['department'] = 'Sales',
-  explicitUserId?: string | number
+  explicitUserId?: string | number,
+  extras?: { dualModuleAccess?: boolean; defaultHomeFeed?: 'crm' | 'design' }
 ): User {
   const display = formatPersonName(name || email || 'User');
   const initials = display
@@ -373,16 +388,29 @@ function userFromSession(
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
 
+  const attachSessionExtras = (user: User): User => {
+    if (!extras?.dualModuleAccess && !extras?.defaultHomeFeed) return user;
+    return {
+      ...user,
+      ...(extras.dualModuleAccess ? { dualModuleAccess: true } : {}),
+      ...(extras.defaultHomeFeed ? { defaultHomeFeed: extras.defaultHomeFeed } : {}),
+    };
+  };
+
+  const dualLeader =
+    extras?.dualModuleAccess === true ||
+    canAccessBothAppModules({ email, name, role, dualModuleAccess: extras?.dualModuleAccess });
   const looksDesigner =
-    department === 'Design' ||
-    isDesignRole(role) ||
-    email?.toLowerCase().includes('maya');
+    !dualLeader &&
+    (department === 'Design' ||
+      isDesignRole(role) ||
+      email?.toLowerCase().includes('maya'));
   if (looksDesigner) {
     const designId =
       explicitUserId != null && String(explicitUserId).trim()
         ? String(explicitUserId).trim()
         : readDesignUserIdFromHandoff() || 'u-design-session';
-    return {
+    return attachSessionExtras({
       ...designerUserMock,
       id: designId,
       name: display,
@@ -390,27 +418,27 @@ function userFromSession(
       initials: initials || 'DS',
       email: email || designerUserMock.email,
       department: 'Design',
-    };
+    });
   }
   if (email?.toLowerCase().includes('ranjith') || name?.toLowerCase().includes('ranjith')) {
-    return {
+    return attachSessionExtras({
       ...alternateUserMock,
       name: display || alternateUserMock.name,
       role: role || 'ADMIN',
       email: email || alternateUserMock.email,
-    };
+    });
   }
   if (email?.toLowerCase().includes('sachin') || name?.toLowerCase().includes('sachin')) {
-    return {
+    return attachSessionExtras({
       ...currentUserMock,
       id: 'u-sachin',
       name: display || 'Sachin Shekar',
       role: role || 'ADMIN',
       email: email || 'sachin@hubinterior.com',
       department: 'Sales',
-    };
+    });
   }
-  return {
+  return attachSessionExtras({
     id: 'u-session',
     name: display,
     role: role || 'SALES',
@@ -419,7 +447,7 @@ function userFromSession(
     email: email || '',
     department,
     isOnline: true,
-  };
+  });
 }
 
 function formatBranchName(raw?: string): string {
@@ -628,6 +656,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [loginPortal, setLoginPortal] = useState<'crm' | 'design'>('crm');
+  const [homeCorridorFeed, setHomeCorridorFeedState] = useState<HallwayHomeFeedSource>('crm');
+
+  const setHomeCorridorFeed = useCallback((next: HallwayHomeFeedSource) => {
+    setHomeCorridorFeedState(next);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(HALLWAY_HOME_FEED_STORAGE_KEY, next);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    setHomeCorridorFeedState(resolveHomeCorridorFeedForUser(currentUser));
+  }, [
+    currentUser.email,
+    currentUser.name,
+    currentUser.role,
+    currentUser.department,
+    currentUser.dualModuleAccess,
+    currentUser.defaultHomeFeed,
+  ]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(true);
   const [isSidebarHovered, setIsSidebarHovered] = useState<boolean>(false);
   const [activeDepartment, setActiveDepartment] = useState<string>('All Departments');
@@ -731,6 +782,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         department?: User['department'];
         designUserId?: string | number;
         portal?: 'crm' | 'design';
+        accessMode?: 'dual' | 'single';
+        defaultHomeFeed?: 'crm' | 'design';
+        dualModuleAccess?: boolean;
         timestamp?: number;
       };
       const isExpired = saved.timestamp
@@ -746,14 +800,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let portal: 'crm' | 'design' =
         saved.portal || (department === 'Design' ? 'design' : 'crm');
       let role = saved.role || '';
+      let serverDualGrant = false;
 
-      // Session role/department already mark Design — never keep a stale CRM portal.
-      if (department === 'Design' || isDesignRole(role)) {
-        portal = 'design';
-        department = 'Design';
-      }
-
-      // Correct misclassified designers (e.g. Design down → old CRM path → Sales tile).
       try {
         const q = new URLSearchParams();
         if (saved.email) q.set('email', saved.email);
@@ -765,33 +813,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.ok) {
           const identity = await res.json();
-          if (identity?.portal === 'design') {
-            portal = 'design';
-            department = 'Design';
-            role = identity.role || role || 'DESIGNER';
-            try {
-              // Prevent leftover CRM session unlocking CRM tile/handoff.
-              const { clearCrmSession } = await import('../lib/crmApi');
-              clearCrmSession();
-            } catch {
-              /* ignore */
-            }
-          } else if (
-            identity?.portal === 'crm' &&
-            !isDesignRole(role) &&
-            department !== 'Design' &&
-            portal !== 'design'
-          ) {
+          if (identity?.accessMode === 'dual') {
+            serverDualGrant = true;
+            role = identity.role || role;
+            portal = saved.portal === 'design' ? 'design' : 'crm';
+            department = portal === 'design' ? 'Design' : 'Sales';
+          } else if (identity?.portal === 'crm') {
             portal = 'crm';
             department = 'Sales';
             role = identity.role || role;
+          } else if (identity?.portal === 'design') {
+            portal = 'design';
+            department = 'Design';
+            role = identity.role || role || 'DESIGNER';
           }
         }
       } catch {
         /* keep saved session if resolver unavailable */
       }
 
-      if (portal === 'design') {
+      const isDualSession =
+        saved.dualModuleAccess === true ||
+        saved.accessMode === 'dual' ||
+        serverDualGrant ||
+        canAccessBothAppModules({
+          email: saved.email,
+          name: saved.name,
+          role: saved.role,
+          dualModuleAccess: saved.dualModuleAccess,
+        });
+
+      if (isDualSession) {
+        portal = saved.portal === 'design' ? 'design' : 'crm';
+        department = portal === 'design' ? 'Design' : 'Sales';
+      } else if (department === 'Design' || isDesignRole(role)) {
+        portal = 'design';
+        department = 'Design';
+      }
+
+      if (!isDualSession && portal === 'design') {
         try {
           const { clearCrmSession } = await import('../lib/crmApi');
           clearCrmSession();
@@ -805,7 +865,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         saved.name,
         role,
         department,
-        saved.designUserId
+        saved.designUserId,
+        {
+          dualModuleAccess: isDualSession ? true : saved.dualModuleAccess,
+          defaultHomeFeed: saved.defaultHomeFeed,
+        }
       );
       const nextRaw = JSON.stringify({
         email: nextUser.email,
@@ -813,6 +877,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         role: nextUser.role,
         department: nextUser.department,
         portal,
+        accessMode: isDualSession ? 'dual' : saved.accessMode,
+        defaultHomeFeed: saved.defaultHomeFeed,
+        dualModuleAccess: nextUser.dualModuleAccess === true,
         designUserId: nextUser.id,
         timestamp: saved.timestamp || Date.now(),
       });
@@ -2010,10 +2077,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     name?: string,
     role?: string,
     department: User['department'] = 'Sales',
-    userId?: string | number
+    userId?: string | number,
+    sessionMeta?: {
+      portal?: 'crm' | 'design';
+      accessMode?: 'dual' | 'single';
+      defaultHomeFeed?: 'crm' | 'design';
+      dualModuleAccess?: boolean;
+    }
   ) => {
-    const nextUser = userFromSession(email, name, role, department, userId);
-    const portal: 'crm' | 'design' = department === 'Design' ? 'design' : 'crm';
+    const nextUser = userFromSession(email, name, role, department, userId, {
+      dualModuleAccess: sessionMeta?.dualModuleAccess,
+      defaultHomeFeed: sessionMeta?.defaultHomeFeed,
+    });
+    const dual =
+      sessionMeta?.dualModuleAccess === true ||
+      canAccessBothAppModules(nextUser) ||
+      sessionMeta?.accessMode === 'dual';
+    const portal: 'crm' | 'design' =
+      sessionMeta?.portal || (department === 'Design' && !dual ? 'design' : 'crm');
     setCurrentUser(nextUser);
     setLoginPortal(portal);
     setIsAuthenticated(true);
@@ -2025,7 +2106,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           role: nextUser.role,
           department: nextUser.department,
           portal,
-          designUserId: portal === 'design' ? nextUser.id : undefined,
+          accessMode: dual ? 'dual' : sessionMeta?.accessMode,
+          defaultHomeFeed: sessionMeta?.defaultHomeFeed,
+          dualModuleAccess: nextUser.dualModuleAccess === true,
+          designUserId: nextUser.id,
           timestamp: Date.now(),
         });
         window.sessionStorage.setItem(HALLWAY_SESSION_KEY, savedSession);
@@ -2040,6 +2124,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const logout = () => {
     setIsAuthenticated(false);
     setLoginPortal('crm');
+    setHomeCorridorFeedState('crm');
     setCurrentUser(currentUserMock);
     try {
       if (typeof window !== 'undefined') {
@@ -2338,6 +2423,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveTimeframe,
         activeLeaderboardView,
         setActiveLeaderboardView,
+        homeCorridorFeed,
+        setHomeCorridorFeed,
         simulateDynamicDeal,
         campaigns,
         campaignsLoading,

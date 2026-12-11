@@ -2,6 +2,10 @@
 
 export const LOGIN_INVALID_CREDENTIALS = 'Email or password is incorrect.';
 
+/** Login card only — no module names (outage / verify failures). */
+export const LOGIN_UNAVAILABLE =
+  'Sign-in is temporarily unavailable. Please try again in a few minutes.';
+
 export const LOGIN_ERROR_CODE_CRM_INACTIVE = 'CRM_ACCOUNT_INACTIVE';
 
 export const LOGIN_CRM_ACCOUNT_INACTIVE =

@@ -1,7 +1,17 @@
 import { NextResponse } from 'next/server';
 import { ensureCelebrationViewerBaselines } from '../../../../lib/celebrations';
-import { getPool } from '../../../../lib/db';
+import { touchCrmDualPasswordPairOkAt } from '../../../../lib/db';
 import { isCrmLoginBlockedByInactive } from '../../../../lib/hallwayCrmLoginEligibility';
+import { resolveDualModuleIdentity } from '../../../../lib/hallwayLinkedIdentity';
+import {
+  CRM_BASE,
+  DESIGN_MODULE_BASE_URLS,
+  moduleSideStatus,
+  tryCrmLogin,
+  tryCrmLoginWithIdentifiers,
+  tryDesignLogin,
+  type ModuleAuthAttempt,
+} from '../../../../lib/hallwayModuleAuth';
 import { resolveHallwayIdentity } from '../../../../lib/hallwayPortalResolve';
 import { isDesignRole } from '../../../../lib/permissions';
 import {
@@ -14,53 +24,12 @@ import {
   LOGIN_GENERIC,
   LOGIN_INVALID_CREDENTIALS,
   LOGIN_REQUIRED_FIELDS,
+  LOGIN_UNAVAILABLE,
 } from '../../../../lib/hallwayAuthMessages';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-function stripSlash(url: string) {
-  return url.replace(/\/$/, '');
-}
-
-const DESIGN_API_CANONICAL = 'https://api.hubinterior.com';
-
-/** Server-side auth must hit the Design API host, never the Design SPA (design.hubinterior.com). */
-function normalizeDesignApiBase(raw: string): string {
-  const trimmed = stripSlash(String(raw || '').trim());
-  if (!trimmed) return DESIGN_API_CANONICAL;
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase();
-    if (host === 'design.hubinterior.com' || host === 'www.design.hubinterior.com') {
-      return DESIGN_API_CANONICAL;
-    }
-  } catch {
-    /* ignore */
-  }
-  return trimmed;
-}
-
-const DESIGN_MODULE_BASE_URLS = Array.from(
-  new Set(
-    [
-      process.env.DESIGN_MODULE_BASE_URL,
-      process.env.DESIGN_API_URL,
-      DESIGN_API_CANONICAL,
-    ]
-      .filter(Boolean)
-      .map((u) => normalizeDesignApiBase(String(u)))
-  )
-);
-
-const CRM_BASE = stripSlash(
-  process.env.CRM_API_PROXY_TARGET ||
-    process.env.NEXT_PUBLIC_CRM_API_URL ||
-    'https://hows.hubinterior.com'
-);
-
-/** Vercel → Design can be slower than local; 4.5s was aborting healthy Design API. */
-const DESIGN_AUTH_TIMEOUT_MS = 12000;
-const CRM_AUTH_TIMEOUT_MS = 8000;
 const IDENTITY_TIMEOUT_MS = 8000;
 
 function seedCelebrationBaseline(keys: Array<string | number | undefined | null>) {
@@ -68,24 +37,6 @@ function seedCelebrationBaseline(keys: Array<string | number | undefined | null>
   if (!parts.length) return;
   void ensureCelebrationViewerBaselines(parts).catch(() => undefined);
 }
-
-type AuthAttempt = {
-  ok: boolean;
-  status: number;
-  outage: boolean;
-  authFailed: boolean;
-  user?: {
-    email?: string;
-    name?: string;
-    username?: string;
-    role?: string;
-    id?: number | string;
-  } | null;
-  sessionId?: string | null;
-  token?: string | null;
-  message?: string;
-  baseUrl?: string;
-};
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -109,263 +60,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Pro
     ]);
   } finally {
     if (timer) clearTimeout(timer);
-  }
-}
-
-async function tryDesignLoginOnce(baseUrl: string, email: string, password: string): Promise<AuthAttempt> {
-  try {
-    const local = email.includes('@') ? email.split('@')[0] : email;
-    const emailValue = email.includes('@') ? email : `${email}@hubinterior.com`;
-    const res = await fetch(`${baseUrl}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ email: emailValue, username: local, password }),
-      signal: AbortSignal.timeout(DESIGN_AUTH_TIMEOUT_MS),
-      cache: 'no-store',
-    });
-    const data = asRecord(await res.json().catch(() => null));
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        outage: res.status >= 500 || res.status === 404,
-        authFailed: res.status === 401,
-        baseUrl,
-        message: res.status >= 500 ? LOGIN_DESIGN_UNAVAILABLE : LOGIN_INVALID_CREDENTIALS,
-      };
-    }
-    const user = asRecord(data?.user) || data;
-    const sessionId =
-      (typeof data?.sessionId === 'string' && data.sessionId) ||
-      (typeof data?.session_id === 'string' && data.session_id) ||
-      (typeof data?.token === 'string' && data.token) ||
-      null;
-    if (!user || !sessionId) {
-      console.warn('[hallway/login] Design auth incomplete response', {
-        baseUrl,
-        keys: data ? Object.keys(data) : [],
-      });
-      return {
-        ok: false,
-        status: 502,
-        outage: true,
-        authFailed: false,
-        baseUrl,
-        message: LOGIN_DESIGN_UNAVAILABLE,
-      };
-    }
-    return {
-      ok: true,
-      status: 200,
-      outage: false,
-      authFailed: false,
-      baseUrl,
-      sessionId,
-      user: {
-        email: typeof user.email === 'string' ? user.email : email,
-        name: typeof user.name === 'string' ? user.name : undefined,
-        role: typeof user.role === 'string' ? user.role : 'DESIGNER',
-        id: (user.id as number | string | undefined) ?? undefined,
-      },
-    };
-  } catch (err) {
-    console.warn('[hallway/login] Design auth unreachable', {
-      baseUrl,
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return {
-      ok: false,
-      status: 503,
-      outage: true,
-      authFailed: false,
-      baseUrl,
-      message: LOGIN_DESIGN_UNAVAILABLE,
-    };
-  }
-}
-
-/**
- * Try every configured API host (do not stop at the first 401 — a stale env URL can lie).
- * Fall back to shared RDS when Vercel cannot reach the Design API (firewall / routing).
- */
-async function tryDesignLoginFromDb(email: string, password: string): Promise<AuthAttempt> {
-  const emailValue = email.includes('@') ? email.trim() : `${email.trim()}@hubinterior.com`;
-  const designDb = process.env.DESIGN_DB_NAME || 'DesignMod';
-  try {
-    const pool = getPool();
-    const [rows]: any = await pool.query(
-      `SELECT id, email, name, role, password
-       FROM ${designDb}.users
-       WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
-       LIMIT 1`,
-      [emailValue]
-    );
-    const row = Array.isArray(rows) ? rows[0] : null;
-    if (!row) {
-      return {
-        ok: false,
-        status: 401,
-        outage: false,
-        authFailed: true,
-        baseUrl: 'design_db',
-        message: LOGIN_INVALID_CREDENTIALS,
-      };
-    }
-    const stored = String(row.password ?? '');
-    if (stored !== password) {
-      return {
-        ok: false,
-        status: 401,
-        outage: false,
-        authFailed: true,
-        baseUrl: 'design_db',
-        message: LOGIN_INVALID_CREDENTIALS,
-      };
-    }
-    const sessionId = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 14)}`;
-    await pool.query(`INSERT INTO ${designDb}.sessions (id, user_id, created_at) VALUES (?, ?, ?)`, [
-      sessionId,
-      row.id,
-      new Date(),
-    ]);
-    return {
-      ok: true,
-      status: 200,
-      outage: false,
-      authFailed: false,
-      baseUrl: 'design_db',
-      sessionId,
-      user: {
-        email: String(row.email || emailValue),
-        name: typeof row.name === 'string' ? row.name : undefined,
-        role: typeof row.role === 'string' ? row.role : 'DESIGNER',
-        id: row.id,
-      },
-    };
-  } catch (err) {
-    console.warn('[hallway/login] Design DB auth fallback failed', {
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return {
-      ok: false,
-      status: 503,
-      outage: true,
-      authFailed: false,
-      baseUrl: 'design_db',
-      message: LOGIN_DESIGN_UNAVAILABLE,
-    };
-  }
-}
-
-async function tryDesignLogin(email: string, password: string): Promise<AuthAttempt> {
-  const attempts: AuthAttempt[] = [];
-  for (const base of DESIGN_MODULE_BASE_URLS) {
-    const attempt = await tryDesignLoginOnce(base, email, password);
-    attempts.push(attempt);
-    if (attempt.ok) return attempt;
-  }
-
-  if (attempts.length === 0) {
-    return {
-      ok: false,
-      status: 503,
-      outage: true,
-      authFailed: false,
-      message: LOGIN_DESIGN_UNAVAILABLE,
-    };
-  }
-
-  const allAuthFailed = attempts.every((a) => a.authFailed);
-  if (allAuthFailed) {
-    const dbAttempt = await tryDesignLoginFromDb(email, password);
-    if (dbAttempt.ok) return dbAttempt;
-    if (dbAttempt.authFailed) return dbAttempt;
-    return attempts[attempts.length - 1];
-  }
-
-  const anyOutage = attempts.some((a) => a.outage);
-  if (anyOutage) {
-    const dbAttempt = await tryDesignLoginFromDb(email, password);
-    if (dbAttempt.ok || dbAttempt.authFailed) return dbAttempt;
-    return attempts.find((a) => a.outage) || dbAttempt;
-  }
-
-  return attempts[attempts.length - 1];
-}
-
-async function tryCrmLoginOnce(username: string, password: string, email?: string): Promise<AuthAttempt> {
-  try {
-    const res = await fetch(`${CRM_BASE}/api/auth/login`, {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username,
-        password,
-        ...(email ? { email } : {}),
-      }),
-      signal: AbortSignal.timeout(CRM_AUTH_TIMEOUT_MS),
-      cache: 'no-store',
-    });
-    const data = asRecord(await res.json().catch(() => null));
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        outage: res.status >= 500,
-        authFailed: res.status === 401 || res.status === 400,
-        message: res.status >= 500 ? LOGIN_CRM_UNAVAILABLE : LOGIN_INVALID_CREDENTIALS,
-      };
-    }
-    const token =
-      (typeof data?.token === 'string' && data.token) ||
-      (typeof asRecord(data?.data)?.token === 'string' && String(asRecord(data?.data)?.token)) ||
-      null;
-    const userRaw = asRecord(data?.user) || asRecord(asRecord(data?.data)?.user);
-    if (!token) {
-      console.warn('[hallway/login] CRM auth incomplete response');
-      return {
-        ok: false,
-        status: 502,
-        outage: true,
-        authFailed: false,
-        message: LOGIN_CRM_UNAVAILABLE,
-      };
-    }
-    return {
-      ok: true,
-      status: 200,
-      outage: false,
-      authFailed: false,
-      token,
-      user: userRaw
-        ? {
-            email: typeof userRaw.email === 'string' ? userRaw.email : undefined,
-            name:
-              (typeof userRaw.fullName === 'string' && userRaw.fullName) ||
-              (typeof userRaw.name === 'string' && userRaw.name) ||
-              (typeof userRaw.username === 'string' && userRaw.username) ||
-              undefined,
-            username: typeof userRaw.username === 'string' ? userRaw.username : undefined,
-            role:
-              (typeof userRaw.role === 'string' && userRaw.role) ||
-              (typeof userRaw.userRole === 'string' && userRaw.userRole) ||
-              undefined,
-            id: (userRaw.id as number | string | undefined) ?? undefined,
-          }
-        : { username },
-    };
-  } catch (err) {
-    console.warn('[hallway/login] CRM auth unreachable', {
-      base: CRM_BASE,
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return {
-      ok: false,
-      status: 503,
-      outage: true,
-      authFailed: false,
-      message: LOGIN_CRM_UNAVAILABLE,
-    };
   }
 }
 
@@ -406,17 +100,21 @@ async function invalidCredentialsUnlessInactive(
   return NextResponse.json({ ok: false, message: LOGIN_INVALID_CREDENTIALS }, { status: 401 });
 }
 
-async function tryCrmLogin(identifier: string, password: string): Promise<AuthAttempt> {
-  const email = identifier.includes('@') ? identifier : '';
-  const local = identifier.includes('@') ? identifier.split('@')[0] : identifier;
-  const first = await tryCrmLoginOnce(identifier, password, email || undefined);
-  if (first.ok || first.outage) return first;
-  if (local && local !== identifier) {
-    const second = await tryCrmLoginOnce(local, password, email || undefined);
-    if (second.ok || second.outage) return second;
-    if (second.authFailed) return second;
+function dualLoginNotice(crm: ModuleAuthAttempt, design: ModuleAuthAttempt): string | undefined {
+  const c = moduleSideStatus(crm);
+  const d = moduleSideStatus(design);
+  if (c === 'ok' && d === 'ok') return undefined;
+  if (c === 'ok' && d === 'outage') return LOGIN_DESIGN_LIMITED_NOTICE;
+  if (c === 'ok' && d === 'authFailed') {
+    return 'You\'re signed in on CRM. Design sign-in didn\'t complete — try the Design tile in the app switcher.';
   }
-  return first;
+  if (c === 'outage' && d === 'ok') {
+    return 'You\'re signed in on Design. CRM is temporarily unavailable — CRM Home and switcher may be limited.';
+  }
+  if (c === 'authFailed' && d === 'ok') {
+    return 'You\'re signed in on Design. CRM credentials could not be verified with this login.';
+  }
+  return undefined;
 }
 
 /**
@@ -434,6 +132,97 @@ export async function POST(request: Request) {
 
     const inactiveEarly = await inactiveLoginResponseIfBlocked(identifier);
     if (inactiveEarly) return inactiveEarly;
+
+    const dualIdentity = await resolveDualModuleIdentity(identifier);
+
+    if (dualIdentity.dualGranted) {
+      const [design, crm] = await Promise.all([
+        tryDesignLogin(dualIdentity.canonicalEmail, password),
+        tryCrmLoginWithIdentifiers(dualIdentity.crmLoginIdentifiers, password),
+      ]);
+
+      const crmSt = moduleSideStatus(crm);
+      const designSt = moduleSideStatus(design);
+
+      console.warn('[hallway/login] dual-module auth summary', {
+        localPart: identifier.includes('@') ? identifier.split('@')[0] : identifier,
+        crmSt,
+        designSt,
+        designBases: DESIGN_MODULE_BASE_URLS,
+        crmBase: CRM_BASE,
+      });
+
+      if (crmSt !== 'ok' && designSt !== 'ok') {
+        if (crm.outage && design.outage) {
+          return NextResponse.json({ ok: false, message: LOGIN_UNAVAILABLE }, { status: 503 });
+        }
+        if (crmSt === 'authFailed' && designSt === 'authFailed') {
+          return await invalidCredentialsUnlessInactive(identifier, [
+            crm.user?.email,
+            dualIdentity.canonicalEmail,
+          ]);
+        }
+        return NextResponse.json({ ok: false, message: LOGIN_UNAVAILABLE }, { status: 503 });
+      }
+
+      const inactiveDual = await inactiveLoginResponseIfBlocked(
+        String(crm.user?.email || dualIdentity.canonicalEmail || identifier)
+      );
+      if (inactiveDual) return inactiveDual;
+
+      const portal = crm.ok ? 'crm' : 'design';
+      const department = crm.ok ? 'Sales' : 'Design';
+      const role =
+        dualIdentity.crmUser?.role ||
+        (crm.ok && crm.user?.role) ||
+        design.user?.role ||
+        'ADMIN';
+      const displayName =
+        crm.user?.name ||
+        dualIdentity.crmUser?.full_name ||
+        design.user?.name ||
+        dualIdentity.crmUsername ||
+        identifier;
+
+      seedCelebrationBaseline([
+        dualIdentity.canonicalEmail,
+        crm.user?.id,
+        crm.user?.username,
+        design.user?.id,
+        identifier,
+      ]);
+
+      const passwordPairInSync = crmSt === 'ok' && designSt === 'ok';
+      if (passwordPairInSync && dualIdentity.crmUser?.id) {
+        void touchCrmDualPasswordPairOkAt(Number(dualIdentity.crmUser.id));
+      }
+
+      return NextResponse.json({
+        ok: true,
+        portal,
+        department,
+        accessMode: 'dual',
+        dualModuleAccess: true,
+        defaultHomeFeed: dualIdentity.defaultHomeFeed,
+        passwordPairInSync,
+        moduleStatus: { crm: crmSt, design: designSt },
+        role,
+        user: {
+          email: dualIdentity.canonicalEmail,
+          name: displayName,
+          role,
+          username: crm.user?.username || dualIdentity.crmUsername,
+          id: crm.user?.id ?? dualIdentity.crmUser?.id,
+        },
+        notice: dualLoginNotice(crm, design),
+        designSession:
+          design.ok && design.sessionId && design.user
+            ? { user: design.user, sessionId: design.sessionId }
+            : null,
+        crmSession:
+          crm.ok && crm.token ? { token: crm.token, user: crm.user } : null,
+      });
+    }
 
     const emailGuess = identifier.includes('@') ? identifier : '';
     const usernameGuess = identifier.includes('@') ? identifier.split('@')[0] : identifier;
@@ -456,20 +245,22 @@ export async function POST(request: Request) {
       !preferCrm &&
       (identity?.portal === 'design' || isDesignRole(identity?.role));
 
-    let design: AuthAttempt = {
+    let design: ModuleAuthAttempt = {
       ok: false,
       status: 0,
       outage: false,
       authFailed: false,
     };
-    let crm: AuthAttempt = {
+    let crm: ModuleAuthAttempt = {
       ok: false,
       status: 0,
       outage: false,
       authFailed: false,
     };
 
-    const designEmail = identifier.includes('@') ? identifier : emailGuess || identifier;
+    const designEmail =
+      dualIdentity.canonicalEmail ||
+      (identifier.includes('@') ? identifier : emailGuess || identifier);
 
     if (preferCrm) {
       // Sales / Presales — CRM only. Never call Design (avoids false Design 503).
@@ -549,7 +340,7 @@ export async function POST(request: Request) {
       );
       if (inactiveCrmSuccess) return inactiveCrmSuccess;
 
-      if (isDesigner) {
+      if (isDesigner && !(design.ok && design.sessionId)) {
         seedCelebrationBaseline([crm.user?.email, crm.user?.id, crm.user?.username, identifier]);
         return NextResponse.json({
           ok: true,
@@ -562,7 +353,10 @@ export async function POST(request: Request) {
             role: resolvedIdentity?.role || crm.user?.role || 'DESIGNER',
           },
           designSession: null,
-          crmSession: null,
+          crmSession: {
+            token: crm.token,
+            user: crm.user,
+          },
           notice: design.outage ? LOGIN_DESIGN_LIMITED_NOTICE : undefined,
         });
       }

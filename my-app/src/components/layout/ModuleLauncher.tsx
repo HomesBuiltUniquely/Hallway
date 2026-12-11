@@ -23,6 +23,9 @@ import {
 import {
   LOGIN_CRM_UNAVAILABLE,
   LOGIN_DESIGN_UNAVAILABLE,
+  LOGIN_INVALID_CREDENTIALS,
+  LOGIN_GENERIC,
+  LOGIN_REQUIRED_FIELDS,
 } from '../../lib/hallwayAuthMessages';
 
 /** 4-tile launcher icon as in HOWS / CrmInceneration */
@@ -87,14 +90,23 @@ export default function ModuleLauncher() {
     };
   }, [isOpen]);
 
-  const openAuthPrompt = (module: 'crm' | 'design') => {
+  const openAuthPrompt = (module: 'crm' | 'design', prefill?: string) => {
     if (module === 'design' && isRestrictedFromDesign(currentUser)) return;
     if (!dualModules) {
       if (module === 'crm' && isDesigner) return;
       if (module === 'design' && isCrmSales) return;
     }
     setAuthModalModule(module);
-    setAuthIdentifier(currentUser.email || currentUser.name || '');
+    setAuthIdentifier(
+      prefill ||
+        (module === 'crm'
+          ? (currentUser as { username?: string }).username ||
+            currentUser.email?.split('@')[0] ||
+            currentUser.email
+          : currentUser.email) ||
+        currentUser.name ||
+        ''
+    );
     setAuthPassword('');
     setAuthError(null);
     setIsOpen(false);
@@ -112,7 +124,9 @@ export default function ModuleLauncher() {
       return;
     }
     if (dualModules) {
-      openCrmDashboard(currentUser);
+      if (!openCrmDashboard(currentUser)) {
+        openAuthPrompt('crm');
+      }
       return;
     }
     const validSession = getValidCrmSession(currentUser);
@@ -139,7 +153,9 @@ export default function ModuleLauncher() {
       return;
     }
     if (dualModules) {
-      openDesignDashboard(currentUser);
+      if (!openDesignDashboard(currentUser)) {
+        openAuthPrompt('design');
+      }
       return;
     }
     const validSession = getValidDesignSession(currentUser);
@@ -159,7 +175,7 @@ export default function ModuleLauncher() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authIdentifier.trim() || !authPassword) {
-      setAuthError('Username/email and password are required');
+      setAuthError(LOGIN_REQUIRED_FIELDS);
       return;
     }
 
@@ -175,11 +191,9 @@ export default function ModuleLauncher() {
           openCrmDashboard(currentUser);
           return;
         }
-        setAuthError('Access Denied: Credentials do not match CRM data.');
-      } catch (err: any) {
-        setAuthError(
-          'Access Denied: Your credentials do not match CRM data. Only authorized CRM personnel can access this module.'
-        );
+        setAuthError(LOGIN_INVALID_CREDENTIALS);
+      } catch {
+        setAuthError(LOGIN_GENERIC);
       } finally {
         setAuthLoading(false);
       }

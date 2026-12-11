@@ -12,6 +12,15 @@ const DEFAULT_CRM = 'https://hows.hubinterior.com';
 const UPSTREAM_MS = 60_000;
 /** Hallway roster / records can be slow on cold CRM (~30s). */
 const HALLWAY_UPSTREAM_MS = 90_000;
+/** Hub overlay for today-events/actions is optional — local CRM DB builds the real payload. */
+const HALLWAY_OPTIONAL_HUB_MS = Number(process.env.HALLWAY_OPTIONAL_HUB_MS) || 12_000;
+
+function skipHubOverlay(): boolean {
+  const v = String(process.env.HALLWAY_SKIP_HUB_OVERLAY || '')
+    .trim()
+    .toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
 const LOGIN_MS = 12_000;
 const CACHE_TTL_MS = 60_000;
 /** After a failed background refresh, serve stale and do not hammer CRM again. */
@@ -1494,7 +1503,7 @@ function describeUpstreamError(err: unknown): string {
     return `Hub CRM is not reachable at ${CRM_BASE}. Confirm https://hows.hubinterior.com is up, or set CRM_API_PROXY_TARGET.`;
   }
   if (/abort|timeout/i.test(raw)) {
-    return `Hub CRM timed out at ${CRM_BASE}. Retry — leaderboard can take ~30s on a cold start.`;
+    return `Hub CRM timed out at ${CRM_BASE}. The remote API may be cold or unreachable; Hallway will use local data when available. Retry or check CRM_API_PROXY_TARGET.`;
   }
   return asError?.message || 'Hub CRM request failed.';
 }
@@ -1542,7 +1551,8 @@ async function fetchOnce(
   target: string,
   token: string,
   method: string,
-  body?: ArrayBuffer
+  body?: ArrayBuffer,
+  timeoutMs: number = UPSTREAM_MS
 ): Promise<Response> {
   const headers = new Headers();
   headers.set('Accept', 'application/json');
@@ -1556,7 +1566,7 @@ async function fetchOnce(
     body: hasBody ? body : undefined,
     cache: 'no-store',
     redirect: 'manual',
-    signal: AbortSignal.timeout(UPSTREAM_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
@@ -1564,18 +1574,19 @@ async function fetchUpstream(
   target: string,
   token: string,
   method: string,
-  body?: ArrayBuffer
+  body?: ArrayBuffer,
+  timeoutMs: number = UPSTREAM_MS
 ): Promise<Response> {
   let res: Response;
   try {
-    res = await fetchOnce(target, token, method, body);
+    res = await fetchOnce(target, token, method, body, timeoutMs);
   } catch (err) {
     throw new Error(describeUpstreamError(err));
   }
   if (res.status < 500) return res;
   await new Promise((resolve) => setTimeout(resolve, 400));
   try {
-    return await fetchOnce(target, token, method, body);
+    return await fetchOnce(target, token, method, body, timeoutMs);
   } catch (err) {
     throw new Error(describeUpstreamError(err));
   }
@@ -1847,17 +1858,18 @@ async function fetchWithFallback(
   search: string,
   method: string,
   body?: ArrayBuffer,
-  preferToken?: string | null
+  preferToken?: string | null,
+  timeoutMs: number = UPSTREAM_MS
 ): Promise<UpstreamPayload> {
   const targets = candidateTargets(path, search);
   let last: UpstreamPayload | null = null;
 
   for (const target of targets) {
     let token = preferToken || (await getShowcaseCrmToken());
-    let res = await fetchUpstream(target, token, method, body);
+    let res = await fetchUpstream(target, token, method, body, timeoutMs);
     if (res.status === 401 && !preferToken) {
       token = await getShowcaseCrmToken(true);
-      res = await fetchUpstream(target, token, method, body);
+      res = await fetchUpstream(target, token, method, body, timeoutMs);
     }
     const buf = await res.arrayBuffer();
     last = {
@@ -1869,6 +1881,23 @@ async function fetchWithFallback(
   }
 
   return last as UpstreamPayload;
+}
+
+/** Best-effort Hub fetch for BFF merge paths (today-events, actions). Never throws. */
+async function fetchWithFallbackOptional(
+  path: string,
+  search: string,
+  preferToken?: string | null,
+  timeoutMs: number = HALLWAY_OPTIONAL_HUB_MS
+): Promise<UpstreamPayload | null> {
+  if (skipHubOverlay()) return null;
+  try {
+    return await fetchWithFallback(path, search, 'GET', undefined, preferToken, timeoutMs);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[hallway] optional Hub overlay skipped (${path}):`, msg);
+    return null;
+  }
 }
 
 export async function proxyToCrm(request: Request, pathParts: string[]): Promise<Response> {
@@ -1992,9 +2021,12 @@ export async function proxyToCrm(request: Request, pathParts: string[]): Promise
       const role = viewer.role || '';
       const portalParam = incoming.searchParams.get('portal')?.toLowerCase();
       const dept = (viewer.department || (portalParam === 'design' || designSession ? 'Design' : 'Sales')) as 'Sales' | 'Design';
-      const portal = (portalParam === 'design' || Boolean(designSession) || dept === 'Design')
-        ? 'design'
-        : resolvePortalKind({ role, department: dept });
+      const portal =
+        portalParam === 'crm'
+          ? 'crm'
+          : portalParam === 'design' || Boolean(designSession) || dept === 'Design'
+            ? 'design'
+            : resolvePortalKind({ role, department: dept });
 
       const { todayDataSource, isPresalesRole } = await import('./hallwayRoleMatrix');
       const source = todayDataSource({ role, department: dept });
@@ -2042,24 +2074,28 @@ export async function proxyToCrm(request: Request, pathParts: string[]): Promise
         return toResponse(200, 'application/json', ab);
       }
 
-      let hubPayload: any = null;
-      try {
-        const upstream = await fetchWithFallback(
-          'v1/hallway/today-events',
-          incoming.search,
-          'GET',
-          undefined,
-          preferToken
-        );
-        if (upstream.status === 200 && upstream.body?.byteLength) {
+      const { buildTodayEventsPayload } = await import('./hallwayTodayFromCrm');
+      // CRM DB is source of truth — run in parallel with optional Hub overlay (never block home on slow Hub).
+      const hubFetch = fetchWithFallbackOptional(
+        'v1/hallway/today-events',
+        incoming.search,
+        preferToken
+      );
+      const fromCrm = await buildTodayEventsPayload(null, viewer);
+      let merged = fromCrm;
+      if (fromCrm.events.length === 0) {
+        const upstream = await hubFetch;
+        let hubPayload: unknown = null;
+        if (upstream?.status === 200 && upstream.body?.byteLength) {
           hubPayload = JSON.parse(Buffer.from(upstream.body).toString('utf-8'));
         }
-      } catch (err) {
-        console.warn('[hallway/today-events] hub fetch skipped:', err);
+        merged = await buildTodayEventsPayload(
+          hubPayload as import('../types/hallway').HallwayTodayEventsResponse | null,
+          viewer
+        );
+      } else {
+        void hubFetch.catch(() => undefined);
       }
-
-      const { buildTodayEventsPayload } = await import('./hallwayTodayFromCrm');
-      const merged = await buildTodayEventsPayload(hubPayload, viewer);
       const buf = Buffer.from(JSON.stringify(merged), 'utf-8');
       const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
       return toResponse(200, 'application/json', ab);
@@ -2098,14 +2134,17 @@ export async function proxyToCrm(request: Request, pathParts: string[]): Promise
       const roleAct = viewer.role || '';
       const portalParamAct = incoming.searchParams.get('portal')?.toLowerCase();
       const deptAct = (viewer.department || (portalParamAct === 'design' || designSession ? 'Design' : 'Sales')) as 'Sales' | 'Design';
-      const portal = (portalParamAct === 'design' || Boolean(designSession) || deptAct === 'Design')
-        ? 'design'
-        : resolvePortalKind({ role: roleAct, department: deptAct });
+      const portal =
+        portalParamAct === 'crm'
+          ? 'crm'
+          : portalParamAct === 'design' || Boolean(designSession) || deptAct === 'Design'
+            ? 'design'
+            : resolvePortalKind({ role: roleAct, department: deptAct });
 
       let payload;
       if (portal === 'design') {
         const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-        const cacheKey = `actions:${viewer.userId || viewer.email || viewer.name}:${viewer.role}:${viewer.scope || 'my'}:${istDate}`;
+        const cacheKey = `actions:design:${viewer.userId || viewer.email || viewer.name}:${viewer.role}:${viewer.scope || 'my'}:${istDate}`;
         const cached = designFeedCache.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) {
           return toResponse(cached.status, 'application/json', cached.body);
@@ -2131,19 +2170,13 @@ export async function proxyToCrm(request: Request, pathParts: string[]): Promise
           payload = await loadCrmFreshActions(viewer);
         } else {
           let hubActions: any = null;
-          try {
-            const upstream = await fetchWithFallback(
-              'v1/hallway/actions',
-              incoming.search,
-              'GET',
-              undefined,
-              preferToken
-            );
-            if (upstream.status === 200 && upstream.body?.byteLength) {
-              hubActions = JSON.parse(Buffer.from(upstream.body).toString('utf-8'));
-            }
-          } catch (err) {
-            console.warn('[hallway/actions] hub fetch skipped:', err);
+          const upstream = await fetchWithFallbackOptional(
+            'v1/hallway/actions',
+            incoming.search,
+            preferToken
+          );
+          if (upstream?.status === 200 && upstream.body?.byteLength) {
+            hubActions = JSON.parse(Buffer.from(upstream.body).toString('utf-8'));
           }
           payload = await loadCrmActionsFromDb(viewer, hubActions);
         }

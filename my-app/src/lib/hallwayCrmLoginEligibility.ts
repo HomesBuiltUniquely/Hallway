@@ -1,5 +1,17 @@
 import { getPool } from './db';
 
+function isHallwayDualModuleFlag(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(raw)) {
+    return raw.length > 0 && raw[0] !== 0;
+  }
+  if (raw instanceof Uint8Array) return raw.length > 0 && raw[0] !== 0;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw !== 0;
+  const s = String(raw).trim().toLowerCase();
+  return s === '1' || s === 'true' || s === 'yes';
+}
+
 export type CrmLoginUserRow = {
   id: number;
   email: string;
@@ -7,6 +19,8 @@ export type CrmLoginUserRow = {
   full_name: string;
   role: string;
   active: unknown;
+  hallway_dual_module?: unknown;
+  hallway_dual_home_default?: string | null;
 };
 
 /** CRM.users.active — inactive only on explicit false/0. */
@@ -65,6 +79,38 @@ export function resolveInactiveFromMatches(rows: CrmLoginUserRow[]): {
   return { blocked: false };
 }
 
+function normEmailLocal(email?: string | null): string {
+  return String(email || '')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * When LIMIT 5 returns multiple CRM.users rows, prefer active + dual grant + exact email.
+ */
+export function pickCrmLoginUserRow(
+  rows: CrmLoginUserRow[],
+  identifier: string
+): CrmLoginUserRow | null {
+  if (!rows.length) return null;
+  if (rows.length === 1) return rows[0];
+  const keys = loginKeysFromIdentifier(identifier);
+  const score = (row: CrmLoginUserRow) => {
+    let s = 0;
+    if (parseCrmUsersActive(row.active)) s += 100;
+    if (isHallwayDualModuleFlag(row.hallway_dual_module)) s += 50;
+    const rowEmail = normEmailLocal(row.email);
+    if (keys.email && rowEmail === keys.email) s += 30;
+    const rowUser = String(row.username || '')
+      .trim()
+      .toLowerCase();
+    if (keys.username && rowUser === keys.username) s += 15;
+    if (keys.local && rowUser === keys.local) s += 10;
+    return s;
+  };
+  return [...rows].sort((a, b) => score(b) - score(a))[0];
+}
+
 export async function lookupCrmUserByLoginIdentifier(
   identifier: string
 ): Promise<CrmLoginUserRow[]> {
@@ -76,12 +122,14 @@ export async function lookupCrmUserByLoginIdentifier(
     const crmDb = process.env.CRM_DB_NAME || 'CRM';
     const [rows]: any = await pool.query(
       `
-      SELECT id, email, username, full_name, role, CAST(active AS UNSIGNED) AS active
+      SELECT id, email, username, full_name, role, CAST(active AS UNSIGNED) AS active,
+             hallway_dual_module, hallway_dual_home_default
       FROM ${crmDb}.users
       WHERE (? <> '' AND LOWER(TRIM(email)) = ?)
          OR (? <> '' AND LOWER(TRIM(username)) = ?)
          OR (? <> '' AND LOWER(TRIM(username)) = ?)
          OR (? <> '' AND LOWER(TRIM(full_name)) = ?)
+      ORDER BY hallway_dual_module DESC, active DESC
       LIMIT 5
       `,
       [

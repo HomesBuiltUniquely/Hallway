@@ -627,10 +627,17 @@ export async function fetchTodayEvents(
     department?: string;
     scope?: 'my' | 'team' | 'all';
     designSession?: string;
+    feedSource?: 'crm' | 'design';
   }
 ): Promise<HallwayTodayEventsResponse> {
   const crmUser = getStoredCrmUser();
   const designSession = viewer?.designSession || readDesignSessionId();
+  const feedSource = viewer?.feedSource || 'crm';
+  const portalExplicit =
+    feedSource === 'design' ? 'design' : feedSource === 'crm' ? 'crm' : undefined;
+  const portalResolved =
+    portalExplicit ??
+    (viewer?.department?.toLowerCase() === 'design' || Boolean(designSession) ? 'design' : 'crm');
   const q = hallwayQuery({
     viewerName: viewer?.name || crmDisplayName(crmUser) || undefined,
     viewerUsername:
@@ -648,7 +655,7 @@ export async function fetchTodayEvents(
         : undefined),
     viewerRole: viewer?.role || extractCrmRole(crmUser) || getStoredCrmRole() || undefined,
     viewerDepartment: viewer?.department,
-    portal: viewer?.department?.toLowerCase() === 'design' || Boolean(designSession) ? 'design' : undefined,
+    portal: portalResolved,
     scope: viewer?.scope || 'my',
     designSession,
     _ts: String(Date.now()), // bust intermediary caches
@@ -669,10 +676,17 @@ export async function fetchActions(
     department?: string;
     scope?: 'my' | 'team' | 'all';
     designSession?: string;
+    feedSource?: 'crm' | 'design';
   }
 ): Promise<HallwayActionsResponse> {
   const crmUser = getStoredCrmUser();
   const designSession = viewer?.designSession || readDesignSessionId();
+  const feedSource = viewer?.feedSource || 'crm';
+  const portalExplicit =
+    feedSource === 'design' ? 'design' : feedSource === 'crm' ? 'crm' : undefined;
+  const portalResolved =
+    portalExplicit ??
+    (viewer?.department?.toLowerCase() === 'design' || Boolean(designSession) ? 'design' : 'crm');
   const q = hallwayQuery({
     branchId,
     viewerName: viewer?.name || crmDisplayName(crmUser) || undefined,
@@ -691,7 +705,7 @@ export async function fetchActions(
         : undefined),
     viewerRole: viewer?.role || extractCrmRole(crmUser) || getStoredCrmRole() || undefined,
     viewerDepartment: viewer?.department,
-    portal: viewer?.department?.toLowerCase() === 'design' || Boolean(designSession) ? 'design' : undefined,
+    portal: portalResolved,
     scope: viewer?.scope || 'my',
     designSession,
     _ts: String(Date.now()),
