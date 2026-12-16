@@ -976,6 +976,179 @@ export async function listPersistedBookingAnnouncementIds(pool: Pool): Promise<s
   return rows.map((r) => String(r.id));
 }
 
+export type BookingWinnerCopy = {
+  title: string;
+  content: string;
+  timestampText?: string | null;
+  author?: { name?: string; team?: string };
+  department?: string;
+};
+
+/** Merge legacy crm-booking-{recordId} announcements into canonical id (newest copy, merged engagement). */
+export async function mergeBookingAnnouncementAliases(
+  pool: Pool,
+  canonicalId: string,
+  legacyIds: string[],
+  winnerCopy: BookingWinnerCopy
+): Promise<void> {
+  const canon = String(canonicalId || '').trim();
+  if (!canon) return;
+  const legacy = [
+    ...new Set(
+      legacyIds
+        .map((x) => String(x || '').trim())
+        .filter((id) => id && id !== canon)
+    ),
+  ];
+
+  await ensureHallwaySchema();
+  const { mergeAnnouncementReactionsJson } = await import('./hallwayAnnouncementMerge');
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    await ensureAnnouncementExists(pool, canon, {
+      title: winnerCopy.title,
+      content: winnerCopy.content,
+      type: 'booking',
+      department: winnerCopy.department || 'Sales',
+      author: winnerCopy.author,
+      timestampText: winnerCopy.timestampText || 'Live',
+    });
+
+    const ts =
+      winnerCopy.timestampText && /^\d{4}-\d{2}-\d{2}$/.test(winnerCopy.timestampText.slice(0, 10))
+        ? winnerCopy.timestampText.slice(0, 10)
+        : null;
+    if (ts) {
+      await conn.query(
+        `UPDATE announcements SET title = ?, content = ?, timestamp_text = ?,
+          author_name = COALESCE(?, author_name), author_team = COALESCE(?, author_team) WHERE id = ?`,
+        [
+          winnerCopy.title,
+          winnerCopy.content,
+          ts,
+          winnerCopy.author?.name ?? null,
+          winnerCopy.author?.team ?? null,
+          canon,
+        ]
+      );
+    } else {
+      await conn.query(
+        `UPDATE announcements SET title = ?, content = ?,
+          author_name = COALESCE(?, author_name), author_team = COALESCE(?, author_team) WHERE id = ?`,
+        [
+          winnerCopy.title,
+          winnerCopy.content,
+          winnerCopy.author?.name ?? null,
+          winnerCopy.author?.team ?? null,
+          canon,
+        ]
+      );
+    }
+
+    const allIds = [canon, ...legacy];
+    const placeholders = allIds.map(() => '?').join(',');
+    const [annRows] = await conn.query<any[]>(
+      `SELECT id, reactions, created_at,
+              DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
+       FROM announcements WHERE id IN (${placeholders})`,
+      allIds
+    );
+    const mergedReactions = mergeAnnouncementReactionsJson(
+      ...(Array.isArray(annRows) ? annRows.map((r) => r.reactions) : [])
+    );
+    await conn.query(`UPDATE announcements SET reactions = ? WHERE id = ?`, [
+      JSON.stringify(mergedReactions),
+      canon,
+    ]);
+
+    let earliestMs = Number.POSITIVE_INFINITY;
+    for (const r of Array.isArray(annRows) ? annRows : []) {
+      const wall = r.created_at_wall || r.created_at;
+      if (!wall) continue;
+      const ms = new Date(createdAtIsoFromDbValue(wall)).getTime();
+      if (Number.isFinite(ms) && ms < earliestMs) earliestMs = ms;
+    }
+    if (Number.isFinite(earliestMs)) {
+      await conn.query(`UPDATE announcements SET created_at = ? WHERE id = ?`, [
+        formatIstMysqlDatetime(new Date(earliestMs)),
+        canon,
+      ]);
+    }
+
+    for (const lid of legacy) {
+      await conn.query(`UPDATE comments SET announcement_id = ? WHERE announcement_id = ?`, [canon, lid]);
+    }
+
+    for (const lid of legacy) {
+      const [rxRows] = await conn.query<any[]>(
+        `SELECT viewer_key, author_name, author_role, reaction_type, created_at, updated_at
+         FROM announcement_reactions WHERE announcement_id = ?`,
+        [lid]
+      );
+      for (const row of Array.isArray(rxRows) ? rxRows : []) {
+        await conn.query(
+          `INSERT INTO announcement_reactions (
+            announcement_id, viewer_key, author_name, author_role, reaction_type, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            reaction_type = IF(
+              COALESCE(VALUES(updated_at), VALUES(created_at)) >= COALESCE(updated_at, created_at),
+              VALUES(reaction_type),
+              reaction_type
+            ),
+            author_name = COALESCE(VALUES(author_name), author_name),
+            author_role = COALESCE(VALUES(author_role), author_role),
+            updated_at = GREATEST(
+              COALESCE(VALUES(updated_at), VALUES(created_at)),
+              COALESCE(updated_at, created_at)
+            )`,
+          [
+            canon,
+            row.viewer_key,
+            row.author_name,
+            row.author_role,
+            row.reaction_type,
+            row.created_at,
+            row.updated_at,
+          ]
+        );
+      }
+      await conn.query(`DELETE FROM announcement_reactions WHERE announcement_id = ?`, [lid]);
+      await conn.query(`UPDATE celebration_events SET announcement_id = ? WHERE announcement_id = ?`, [
+        canon,
+        lid,
+      ]);
+      await conn.query(`DELETE FROM announcements WHERE id = ?`, [lid]);
+    }
+
+    await conn.query(
+      `DELETE c1 FROM comments c1
+       INNER JOIN comments c2
+         ON c1.announcement_id = c2.announcement_id
+        AND c1.author_handle = c2.author_handle
+        AND LOWER(TRIM(c1.content)) = LOWER(TRIM(c2.content))
+        AND c1.id < c2.id
+       WHERE c1.announcement_id = ?`,
+      [canon]
+    );
+
+    await conn.query(
+      `UPDATE announcements SET comments_count = (SELECT COUNT(*) FROM comments WHERE announcement_id = ?) WHERE id = ?`,
+      [canon, canon]
+    );
+
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
 export async function patchBookingAnnouncementCopy(
   pool: Pool,
   id: string,

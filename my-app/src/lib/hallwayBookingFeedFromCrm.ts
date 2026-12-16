@@ -7,6 +7,8 @@ import { formatPersonName, istYmd } from './hallwayDisplay';
  */
 export type HallwayMonthBookingDeal = {
   id: string;
+  leadId?: number | null;
+  leadType?: string | null;
   customerName: string;
   assign: string;
   dealValue: number;
@@ -19,6 +21,10 @@ export type HallwayMonthBookingDeal = {
   tokenTakenDate: string | null;
   bookingDate: string | null;
   createdAt: string | null;
+  canonicalKey?: string;
+  storyKey?: string;
+  canonicalAnnouncementId?: string;
+  supersededBookingIds?: string[];
 };
 
 export type BookingLeaderboardPeriod = 'mtd' | 'qtd' | 'all_time';
@@ -290,8 +296,11 @@ function mapRow(
   const assign = (assignOverride || String(r.submitted_by_name || '')).trim();
   if (!assign) return null;
 
+  const leadId = Number(r.lead_id);
   return {
     id: String(r.id),
+    leadId: Number.isFinite(leadId) && leadId > 0 ? leadId : null,
+    leadType: String(r.lead_type || '').trim() || null,
     customerName: String(r.customer_name || '').trim(),
     assign,
     dealValue,

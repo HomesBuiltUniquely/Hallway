@@ -1218,58 +1218,96 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       });
     }
 
+      const { dedupeBookingDealsForFeed, dedupeBookingWinnersByStoryKey } = await import(
+        './hallwayBookingFeedDedupe'
+      );
+      const { winners: leadDedupedWinners, groups: bookingDedupeGroups } =
+        dedupeBookingDealsForFeed(monthBookingDeals);
+      const { winners: monthWinners, storyGroups: bookingStoryDedupeGroups } =
+        dedupeBookingWinnersByStoryKey(leadDedupedWinners);
+      const { bookingStoryKeyFromDeal } = await import('./hallwayBookingStoryKey');
+
       const feed: any[] = [];
       // Stable IST anchors for the calendar day — never Date.now(), or every poll reshuffles the feed
       const todayIst = istYmdNow(now);
 
-      // Deal cards = exactly CRM BOOKING + this month rows (customer, assign, deal value)
-      for (const d of monthBookingDeals) {
-        const repRaw = String(d.assign || d.assignee || d.submittedByName || '').trim();
+      const bookingWinnerCopy = (d: {
+        assign?: string;
+        customerName?: string;
+        dealValue?: number;
+        listingDate?: string;
+        id?: string;
+      }) => {
+        const repRaw = String(d.assign || '').trim();
         const exec = matchExecutive(repRaw);
         const repName = exec ? exec.name : formatPersonName(repRaw);
         const teamName = teamNameForRep(exec);
         const branch = branchLabelForTeam(teamName);
-
         const quote = Number(d.dealValue) || 0;
-        if (quote <= 0) continue;
         const amount = formatQuote(quote);
         const big = quote >= TEN_LAKH_INR;
         const customer = d.customerName ? formatPersonName(d.customerName) : '';
         const home = customer ? `${customer}'s home` : 'a home';
-        const ymd = dealRecognitionYmd(d) || String(d.listingDate || '').slice(0, 10) || todayIst;
+        const ymd =
+          dealRecognitionYmd(d) || String(d.listingDate || '').slice(0, 10) || todayIst;
         const whoLabel = branch ? `${repName} (${branch})` : repName;
-
-        feed.push({
-          id: `crm-booking-${d.id}`,
-          type: 'booking',
-          registerKind: 'booking',
+        return {
+          repName,
+          teamName,
+          branch,
+          quote,
+          amount,
+          big,
+          customer,
+          home,
+          ymd,
+          whoLabel,
           title: big ? `Big one closed — ${repName}` : `New booking — ${repName}`,
           content: big
             ? `${whoLabel} closed ${home} for ${amount}.`
             : `${whoLabel} booked ${home} for ${amount}.`,
-          quoteFormatted: amount,
-          timestamp: ymd,
-          author: { name: repName, avatar: null, team: teamName },
+        };
+      };
+
+      for (const d of monthWinners) {
+        const copy = bookingWinnerCopy(d);
+        if (copy.quote <= 0) continue;
+        const cardId = d.canonicalAnnouncementId || `crm-booking-${d.id}`;
+        feed.push({
+          id: cardId,
+          type: 'booking',
+          registerKind: 'booking',
+          title: copy.title,
+          content: copy.content,
+          quoteFormatted: copy.amount,
+          timestamp: copy.ymd,
+          author: { name: copy.repName, avatar: null, team: copy.teamName },
           department: 'Sales',
           rawBooking: {
             bookingId: d.id,
-            quoteAmount: quote,
-            customerName: customer,
-            isLargeBooking: big,
-            bookingDoneDate: ymd,
+            canonicalKey: d.canonicalKey,
+            storyKey: d.storyKey || bookingStoryKeyFromDeal(d),
+            leadId: d.leadId ?? undefined,
+            leadType: d.leadType ?? undefined,
+            supersededBookingIds: d.supersededBookingIds,
+            quoteAmount: copy.quote,
+            customerName: copy.customer,
+            isLargeBooking: copy.big,
+            bookingDoneDate: copy.ymd,
             listingType: 'booking',
-            branchName: branch || undefined,
+            branchName: copy.branch || undefined,
           },
         });
       }
 
-      const validDeals = monthBookingDeals;
+      const validDeals = monthWinners;
 
       const { resolveWeeklyPerformerContext } = await import('./hallwayWeeklyPerformer');
       const { loadBookingDealsForDateRange } = await import('./hallwayBookingFeedFromCrm');
       const weeklyCtx = resolveWeeklyPerformerContext(now);
       const scoring = weeklyCtx.scoringBounds;
-      const weekDeals = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
+      const weekDealsRaw = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
+      const weekDeals = dedupeBookingDealsForFeed(weekDealsRaw).winners;
       const weekly = tallyBookingTotals(
         weekDeals,
         scoring.weekFromMs,
@@ -1308,7 +1346,11 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { resolveMonthlyPerformerContext } = await import('./hallwayMonthlyPerformer');
       const monthlyCtx = resolveMonthlyPerformerContext(now);
       const scoringMonth = monthlyCtx.scoringBounds;
-      const monthDeals = await loadBookingDealsForDateRange(scoringMonth.dateFrom, scoringMonth.dateTo);
+      const monthDealsRaw = await loadBookingDealsForDateRange(
+        scoringMonth.dateFrom,
+        scoringMonth.dateTo
+      );
+      const monthDeals = dedupeBookingDealsForFeed(monthDealsRaw).winners;
       const monthly = tallyBookingTotals(
         monthDeals,
         scoringMonth.fromMs,
@@ -1378,38 +1420,63 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         await ensureHallwaySchema();
 
         const liveBookingCardIds = new Set(
-          monthBookingDeals.map((d: { id?: string }) => `crm-booking-${d.id}`)
+          monthWinners.map(
+            (d: { canonicalAnnouncementId?: string; id?: string }) =>
+              d.canonicalAnnouncementId || `crm-booking-${d.id}`
+          )
         );
-        const ARCHIVE_SYNC_CAP = 40;
-        const { listPersistedBookingAnnouncementIds, patchBookingAnnouncementCopy } = await import('./db');
-        const { loadBookingsByIds } = await import('./hallwayBookingFeedFromCrm');
-        const persistedIds = await listPersistedBookingAnnouncementIds(pool);
-        const staleIds = persistedIds.filter((id) => !liveBookingCardIds.has(id)).slice(0, ARCHIVE_SYNC_CAP);
-        if (staleIds.length > 0) {
-          const staleDeals = await loadBookingsByIds(staleIds);
-          for (const d of staleDeals) {
-            const repRaw = String(d.assign || '').trim();
-            const exec = matchExecutive(repRaw);
-            const repName = exec ? exec.name : formatPersonName(repRaw);
-            const branch = branchLabelForTeam(teamNameForRep(exec));
-            const quote = Number(d.dealValue) || 0;
-            if (quote <= 0) continue;
-            const amount = formatQuote(quote);
-            const big = quote >= TEN_LAKH_INR;
-            const customer = d.customerName ? formatPersonName(d.customerName) : '';
-            const home = customer ? `${customer}'s home` : 'a home';
-            const ymd = String(d.listingDate || '').slice(0, 10) || todayIst;
-            const whoLabel = branch ? `${repName} (${branch})` : repName;
-            const cardId = `crm-booking-${d.id}`;
-            const title = big ? `Big one closed — ${repName}` : `New booking — ${repName}`;
-            const content = big
-              ? `${whoLabel} closed ${home} for ${amount}.`
-              : `${whoLabel} booked ${home} for ${amount}.`;
-            try {
-              await patchBookingAnnouncementCopy(pool, cardId, title, content, ymd);
-            } catch {
-              // best-effort
-            }
+        const MERGE_CAP = 25;
+        const { mergeBookingAnnouncementAliases, patchBookingAnnouncementCopy } = await import('./db');
+        const { runOrphanBookingAnnouncementReconcile } = await import(
+          './reconcileOrphanBookingAnnouncements'
+        );
+        try {
+          await runOrphanBookingAnnouncementReconcile(pool, { limit: 20 });
+        } catch (reconcileErr) {
+          console.warn('[hallway/feed] booking story reconcile skipped:', reconcileErr);
+        }
+        for (const g of bookingDedupeGroups.slice(0, MERGE_CAP)) {
+          const copy = bookingWinnerCopy(g.winner);
+          try {
+            await mergeBookingAnnouncementAliases(
+              pool,
+              g.canonicalAnnouncementId,
+              g.legacyAnnouncementIds,
+              {
+                title: copy.title,
+                content: copy.content,
+                timestampText: copy.ymd,
+                author: { name: copy.repName, team: copy.teamName },
+                department: 'Sales',
+              }
+            );
+          } catch (mergeErr) {
+            console.warn('[hallway/feed] booking alias merge failed:', g.canonicalAnnouncementId, mergeErr);
+          }
+        }
+        for (const sg of bookingStoryDedupeGroups.slice(0, MERGE_CAP)) {
+          const cardId =
+            sg.winner.canonicalAnnouncementId || `crm-booking-${sg.winner.id}`;
+          const copy = bookingWinnerCopy(sg.winner);
+          try {
+            await mergeBookingAnnouncementAliases(pool, cardId, sg.legacyAnnouncementIds, {
+              title: copy.title,
+              content: copy.content,
+              timestampText: copy.ymd,
+              author: { name: copy.repName, team: copy.teamName },
+              department: 'Sales',
+            });
+          } catch (mergeErr) {
+            console.warn('[hallway/feed] booking story alias merge failed:', cardId, mergeErr);
+          }
+        }
+        for (const d of monthWinners) {
+          const copy = bookingWinnerCopy(d);
+          const cardId = d.canonicalAnnouncementId || `crm-booking-${d.id}`;
+          try {
+            await patchBookingAnnouncementCopy(pool, cardId, copy.title, copy.content, copy.ymd);
+          } catch {
+            /* best-effort */
           }
         }
 

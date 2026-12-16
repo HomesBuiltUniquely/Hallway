@@ -88,6 +88,10 @@ export interface FeedPost {
   badgeText?: string;
   honorBadges?: string[];
   rawBooking?: {
+    canonicalKey?: string;
+    leadId?: number | string;
+    leadType?: string;
+    supersededBookingIds?: string[];
     bookingId?: string;
     quoteAmount?: number;
     customerName?: string;

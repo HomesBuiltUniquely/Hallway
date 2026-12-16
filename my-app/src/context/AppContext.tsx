@@ -32,6 +32,7 @@ import {
 import { generateCrmAnnouncements, formatInrToLakhsOrCrores, createDynamicCrmAnnouncement } from '../lib/crmAnnouncementsGenerator';
 import {
   collectDbBookingArchive,
+  collapseBookingPostsByCanonicalKey,
   mergeArchivedBookingsIntoMap,
 } from '../lib/hallwayFeedArchive';
 import { hallwayFeedMergedCreatedAt, sortFeedPostsNewestFirst } from '../lib/hallwayFeedSort';
@@ -1112,6 +1113,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
+    const liveBookingAnnouncementIds = new Set(
+      dynamicCrmSnippets
+        .filter((s) => s.type === 'booking')
+        .map((s) => String(s.id))
+    );
+
     mergeArchivedBookingsIntoMap(announcementPostsMap, dbBookingArchive, {
       announcementsMap,
       currentPostsMap,
@@ -1119,6 +1126,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       mergeComments,
       viewerKey,
       cleanContent: cleanPostContent,
+      liveBookingAnnouncementIds,
     });
 
     for (const b of announcementBroadcasts) {
@@ -1144,9 +1152,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const suppressed = suppressedAnnouncementIdsRef.current;
-    return sortFeedPostsNewestFirst(
-      Array.from(announcementPostsMap.values()).filter((p) => !suppressed.has(p.id))
+    const collapsed = collapseBookingPostsByCanonicalKey(
+      Array.from(announcementPostsMap.values()).filter((p) => !suppressed.has(p.id)),
+      { mergeReactions, mergeComments, viewerKey }
     );
+    return sortFeedPostsNewestFirst(collapsed);
   };
 
   // Fetch announcements and live CRM targets / bookings

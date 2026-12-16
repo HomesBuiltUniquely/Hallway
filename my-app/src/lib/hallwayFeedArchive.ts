@@ -1,5 +1,13 @@
 import type { FeedPost } from '../types/index';
 import { parseAmountFromText } from './crmAnnouncementsGenerator';
+import {
+  isAliasBookingAnnouncementId,
+  isCanonicalBookingAnnouncementId,
+} from './hallwayBookingAnnouncementKey';
+import {
+  bookingCustomerCollapseKey,
+  bookingStoryKeyFromAnnouncement,
+} from './hallwayBookingStoryKey';
 
 const BOOKING_CARD_PREFIX = 'crm-booking-';
 const TOKEN_BOOKING_PREFIX = 'crm-booking-token-';
@@ -70,6 +78,8 @@ export function mergeArchivedBookingsIntoMap(
     mergeComments: MergeCommentsFn;
     viewerKey: string;
     cleanContent: (raw?: string) => string;
+    /** Canonical + legacy ids currently on the live CRM feed — do not inject orphan legacy rows */
+    liveBookingAnnouncementIds?: Set<string>;
   }
 ): void {
   const {
@@ -79,12 +89,52 @@ export function mergeArchivedBookingsIntoMap(
     mergeComments,
     viewerKey,
     cleanContent,
+    liveBookingAnnouncementIds,
   } = options;
+
+  const canonicalKeysLive = new Set<string>();
+  const storyKeysLive = new Set<string>();
+  for (const post of postsMap.values()) {
+    const raw = (post as { rawBooking?: { canonicalKey?: string; storyKey?: string } }).rawBooking;
+    if (raw?.canonicalKey) canonicalKeysLive.add(raw.canonicalKey);
+    if (raw?.storyKey) storyKeysLive.add(raw.storyKey);
+    else {
+      const ck = bookingCustomerCollapseKey(
+        post.title || '',
+        post.content || '',
+        post.author?.name
+      );
+      const sk =
+        ck ||
+        bookingStoryKeyFromAnnouncement(post.title || '', post.content || '', post.author?.name);
+      if (sk) storyKeysLive.add(sk);
+    }
+  }
 
   for (const raw of dbArchiveRows) {
     const archived = bookingPostFromDbAnnouncement(raw);
     if (!archived?.id) continue;
     if (postsMap.has(archived.id)) continue;
+    if (
+      isAliasBookingAnnouncementId(archived.id) &&
+      liveBookingAnnouncementIds &&
+      !liveBookingAnnouncementIds.has(archived.id)
+    ) {
+      const archStory = bookingStoryKeyFromAnnouncement(
+        archived.title || '',
+        archived.content || '',
+        archived.author?.name
+      );
+      if (archStory && storyKeysLive.has(archStory)) continue;
+    }
+    const archKey = (raw as { rawBooking?: { canonicalKey?: string } }).rawBooking?.canonicalKey;
+    if (archKey && canonicalKeysLive.has(archKey)) continue;
+    const archStory = bookingStoryKeyFromAnnouncement(
+      archived.title || '',
+      archived.content || '',
+      archived.author?.name
+    );
+    if (archStory && storyKeysLive.has(archStory)) continue;
 
     const dbPost = announcementsMap.get(archived.id);
     const localPost = currentPostsMap.get(archived.id);
@@ -115,4 +165,61 @@ export function mergeArchivedBookingsIntoMap(
 
 export function collectDbBookingArchive(announcementsData: FeedPost[]): FeedPost[] {
   return announcementsData.filter((p) => isPersistedBookingAnnouncement(p));
+}
+
+/** Client safety net: one booking card per rawBooking.canonicalKey. */
+export function collapseBookingPostsByCanonicalKey(
+  posts: FeedPost[],
+  options: {
+    mergeReactions: MergeReactionsFn;
+    mergeComments: MergeCommentsFn;
+    viewerKey: string;
+  }
+): FeedPost[] {
+  const { mergeReactions, mergeComments, viewerKey } = options;
+  const bookings: FeedPost[] = [];
+  const other: FeedPost[] = [];
+  for (const p of posts) {
+    if (p.type === 'booking' && String(p.id || '').startsWith('crm-booking-')) bookings.push(p);
+    else other.push(p);
+  }
+  const byKey = new Map<string, FeedPost>();
+  for (const p of bookings) {
+    const raw = p.rawBooking as { canonicalKey?: string; storyKey?: string } | undefined;
+    const storyKey =
+      raw?.storyKey ||
+      bookingStoryKeyFromAnnouncement(p.title || '', p.content || '', p.author?.name);
+    const custKey = bookingCustomerCollapseKey(p.title || '', p.content || '', p.author?.name);
+    const key = custKey || storyKey || raw?.canonicalKey || String(p.id);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, p);
+      continue;
+    }
+    const preferNew =
+      isCanonicalBookingAnnouncementId(String(p.id || '')) &&
+      !isCanonicalBookingAnnouncementId(String(prev.id || ''));
+    const preferLead =
+      String(p.id || '').includes('crm-booking-lead') ||
+      String(p.id || '').includes('crm-booking-story-') ||
+      String(p.id || '').includes('crm-booking-canonical');
+    const prevLead =
+      String(prev.id || '').includes('crm-booking-lead') ||
+      String(prev.id || '').includes('crm-booking-story-') ||
+      String(prev.id || '').includes('crm-booking-canonical');
+    const pickP = preferNew || (preferLead && !prevLead);
+    const keep = pickP ? p : prev;
+    const drop = keep === p ? prev : p;
+    byKey.set(key, {
+      ...keep,
+      reactions: mergeReactions(mergeReactions(keep.reactions, drop.reactions, viewerKey), undefined, viewerKey),
+      comments: mergeComments(keep.comments, drop.comments),
+      commentsCount: Math.max(
+        keep.commentsCount || 0,
+        drop.commentsCount || 0,
+        mergeComments(keep.comments, drop.comments).length
+      ),
+    });
+  }
+  return [...other, ...byKey.values()];
 }

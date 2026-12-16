@@ -23,10 +23,14 @@ function bookingPostFromDbAnnouncement(row) {
   return { ...row, type: 'booking', quoteFormatted: parsed.formatted };
 }
 
+const LEGACY_NUMERIC = /^crm-booking-\d+$/;
+
 function mergeArchivedBookingsIntoMap(postsMap, dbArchiveRows, opts) {
+  const live = opts.liveBookingAnnouncementIds;
   for (const raw of dbArchiveRows) {
     const archived = bookingPostFromDbAnnouncement(raw);
     if (!archived?.id || postsMap.has(archived.id)) continue;
+    if (LEGACY_NUMERIC.test(archived.id) && live && !live.has(archived.id)) continue;
     const dbPost = opts.announcementsMap.get(archived.id);
     postsMap.set(archived.id, {
       ...archived,
@@ -72,6 +76,27 @@ function mergeArchivedBookingsIntoMap(postsMap, dbArchiveRows, opts) {
   mergeArchivedBookingsIntoMap(map, dbRows, { announcementsMap });
   assert.equal(map.size, 2);
   assert.equal(map.get('crm-booking-nov').createdAt, '2026-11-05T06:58:00.000Z');
+}
+
+{
+  const map = new Map([
+    [
+      'crm-booking-lead-projects-1-2026-12-01',
+      { id: 'crm-booking-lead-projects-1-2026-12-01', type: 'booking' },
+    ],
+  ]);
+  const orphanLegacy = [
+    {
+      id: 'crm-booking-999',
+      title: 'Big one closed — Priti',
+      content: '₹20.97L.',
+    },
+  ];
+  mergeArchivedBookingsIntoMap(map, orphanLegacy, {
+    announcementsMap: new Map(),
+    liveBookingAnnouncementIds: new Set(['crm-booking-lead-projects-1-2026-12-01']),
+  });
+  assert.equal(map.size, 1);
 }
 
 console.log('hallwayFeedArchive.test.mjs: ok');
