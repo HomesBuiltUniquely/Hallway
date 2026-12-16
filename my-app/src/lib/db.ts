@@ -950,10 +950,18 @@ async function syncCrmRecognitionTimestampText(
     crmId.startsWith('crm-month-milestone-');
   if (!isBooking && !isPeriod) return;
   if (isBooking && /^\d{4}-\d{2}-\d{2}$/.test(timestampText)) {
-    await pool.query(`UPDATE announcements SET timestamp_text = ? WHERE id = ?`, [
-      timestampText,
-      id,
-    ]);
+    // Never move recognition later — CRM delete/re-enter must not eject a deal from its scored week.
+    await pool.query(
+      `UPDATE announcements
+       SET timestamp_text = CASE
+         WHEN timestamp_text REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+              AND timestamp_text <= ?
+           THEN timestamp_text
+         ELSE ?
+       END
+       WHERE id = ?`,
+      [timestampText.slice(0, 10), timestampText.slice(0, 10), id]
+    );
     return;
   }
   if (isPeriod) {
@@ -1023,11 +1031,18 @@ export async function mergeBookingAnnouncementAliases(
         : null;
     if (ts) {
       await conn.query(
-        `UPDATE announcements SET title = ?, content = ?, timestamp_text = ?,
+        `UPDATE announcements SET title = ?, content = ?,
+          timestamp_text = CASE
+            WHEN timestamp_text REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                 AND timestamp_text <= ?
+              THEN timestamp_text
+            ELSE ?
+          END,
           author_name = COALESCE(?, author_name), author_team = COALESCE(?, author_team) WHERE id = ?`,
         [
           winnerCopy.title,
           winnerCopy.content,
+          ts,
           ts,
           winnerCopy.author?.name ?? null,
           winnerCopy.author?.team ?? null,
@@ -1158,12 +1173,19 @@ export async function patchBookingAnnouncementCopy(
 ): Promise<void> {
   await ensureHallwaySchema();
   if (timestampText && /^\d{4}-\d{2}-\d{2}$/.test(timestampText.slice(0, 10))) {
-    await pool.query(`UPDATE announcements SET title = ?, content = ?, timestamp_text = ? WHERE id = ?`, [
-      title,
-      content,
-      timestampText.slice(0, 10),
-      id,
-    ]);
+    const ymd = timestampText.slice(0, 10);
+    await pool.query(
+      `UPDATE announcements
+       SET title = ?, content = ?,
+           timestamp_text = CASE
+             WHEN timestamp_text REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  AND timestamp_text <= ?
+               THEN timestamp_text
+             ELSE ?
+           END
+       WHERE id = ?`,
+      [title, content, ymd, ymd, id]
+    );
     return;
   }
   await pool.query(`UPDATE announcements SET title = ?, content = ? WHERE id = ?`, [title, content, id]);

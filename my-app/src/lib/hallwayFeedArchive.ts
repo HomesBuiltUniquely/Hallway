@@ -210,8 +210,12 @@ export function collapseBookingPostsByCanonicalKey(
     const pickP = preferNew || (preferLead && !prevLead);
     const keep = pickP ? p : prev;
     const drop = keep === p ? prev : p;
+    const honorBadges = [
+      ...new Set([...(keep.honorBadges || []), ...(drop.honorBadges || [])]),
+    ];
     byKey.set(key, {
       ...keep,
+      honorBadges: honorBadges.length ? honorBadges : keep.honorBadges || drop.honorBadges,
       reactions: mergeReactions(mergeReactions(keep.reactions, drop.reactions, viewerKey), undefined, viewerKey),
       comments: mergeComments(keep.comments, drop.comments),
       commentsCount: Math.max(

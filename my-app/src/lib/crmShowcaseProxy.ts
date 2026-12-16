@@ -1221,6 +1221,20 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { dedupeBookingDealsForFeed, dedupeBookingWinnersByStoryKey } = await import(
         './hallwayBookingFeedDedupe'
       );
+      const {
+        applyFrozenRecognitionToDeals,
+        loadFrozenBookingRecognitionByLead,
+        repairBookingRecognitionMovedLater,
+      } = await import('./hallwayBookingRecognitionFreeze');
+      try {
+        const freezePool = getPool();
+        await ensureHallwaySchema();
+        await repairBookingRecognitionMovedLater(freezePool);
+        const freezeByLead = await loadFrozenBookingRecognitionByLead(freezePool);
+        monthBookingDeals = applyFrozenRecognitionToDeals(monthBookingDeals, freezeByLead);
+      } catch (freezeErr) {
+        console.warn('[hallway/feed] recognition freeze skipped:', freezeErr);
+      }
       const { winners: leadDedupedWinners, groups: bookingDedupeGroups } =
         dedupeBookingDealsForFeed(monthBookingDeals);
       const { winners: monthWinners, storyGroups: bookingStoryDedupeGroups } =
@@ -1306,8 +1320,17 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { loadBookingDealsForDateRange } = await import('./hallwayBookingFeedFromCrm');
       const weeklyCtx = resolveWeeklyPerformerContext(now);
       const scoring = weeklyCtx.scoringBounds;
-      const weekDealsRaw = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
-      const weekDeals = dedupeBookingDealsForFeed(weekDealsRaw).winners;
+      // Prefer frozen month deals so CRM re-entry dates cannot eject a deal from the scored week.
+      let weekDeals = monthWinners.filter(
+        (d: { listingDate?: string }) =>
+          Boolean(d.listingDate) &&
+          d.listingDate! >= scoring.mondayYmd &&
+          d.listingDate! <= scoring.sundayYmd
+      );
+      if (weekDeals.length === 0) {
+        const weekDealsRaw = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
+        weekDeals = dedupeBookingDealsForFeed(weekDealsRaw).winners;
+      }
       const weekly = tallyBookingTotals(
         weekDeals,
         scoring.weekFromMs,
@@ -1346,11 +1369,19 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { resolveMonthlyPerformerContext } = await import('./hallwayMonthlyPerformer');
       const monthlyCtx = resolveMonthlyPerformerContext(now);
       const scoringMonth = monthlyCtx.scoringBounds;
-      const monthDealsRaw = await loadBookingDealsForDateRange(
-        scoringMonth.dateFrom,
-        scoringMonth.dateTo
+      let monthDeals = monthWinners.filter(
+        (d: { listingDate?: string }) =>
+          Boolean(d.listingDate) &&
+          d.listingDate! >= scoringMonth.dateFrom &&
+          d.listingDate! <= scoringMonth.dateTo
       );
-      const monthDeals = dedupeBookingDealsForFeed(monthDealsRaw).winners;
+      if (monthDeals.length === 0) {
+        const monthDealsRaw = await loadBookingDealsForDateRange(
+          scoringMonth.dateFrom,
+          scoringMonth.dateTo
+        );
+        monthDeals = dedupeBookingDealsForFeed(monthDealsRaw).winners;
+      }
       const monthly = tallyBookingTotals(
         monthDeals,
         scoringMonth.fromMs,
