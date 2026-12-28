@@ -17,14 +17,31 @@ function normalizeCrmLeadTable(leadType) {
   return aliases[raw] || null;
 }
 
-function bookingAssignForRow(r, map) {
+function bookingPersonKey(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s.\-]+/g, '');
+}
+
+function isPresalesBookingCredit(name, presalesKeys) {
+  const key = bookingPersonKey(name);
+  return Boolean(key) && presalesKeys.has(key);
+}
+
+function bookingAssignForRow(r, map, presalesKeys = new Set()) {
   const table = normalizeCrmLeadTable(r.lead_type);
   const id = Number(r.lead_id);
+  const submitter = String(r.submitted_by_name || '').trim();
   if (table && id > 0) {
     const fromLead = map.get(`${table}:${id}`);
-    if (fromLead) return fromLead;
+    if (fromLead && !isPresalesBookingCredit(fromLead, presalesKeys)) return fromLead;
   }
-  return String(r.submitted_by_name || '').trim();
+  if (submitter && !isPresalesBookingCredit(submitter, presalesKeys)) return submitter;
+  if (presalesKeys.size && submitter && isPresalesBookingCredit(submitter, presalesKeys)) {
+    return '';
+  }
+  return submitter;
 }
 
 const map = new Map([['mlead:78015', 'Meghana']]);
@@ -39,6 +56,28 @@ assert.equal(
   bookingAssignForRow({ submitted_by_name: 'Mohammed Bilal' }, map),
   'Mohammed Bilal',
   'fallback submitter when no lead match'
+);
+
+const presales = new Set(['nithya', 'alice', 'umas']);
+// Map omits PRESALES (as resolveBookingAssigneeMap does) — submitter wins
+assert.equal(
+  bookingAssignForRow(
+    { lead_id: 2778, lead_type: 'glead', submitted_by_name: 'Mohammed Bilal' },
+    new Map(),
+    presales
+  ),
+  'Mohammed Bilal',
+  'PRESALES assignee absent → sales submitter'
+);
+
+assert.equal(
+  bookingAssignForRow(
+    { lead_id: 1, lead_type: 'mlead', submitted_by_name: 'Alice' },
+    new Map([['mlead:1', 'Alice']]),
+    presales
+  ),
+  '',
+  'drop when only PRESALES credit available'
 );
 
 function meetingActivityRank(row) {

@@ -229,17 +229,13 @@ export function coalesceAnnouncementFeed<T extends CoalesceableFeedItem>(
     badges.push(leadingMonthBadge(scoringMonthKey));
   }
 
-  const suppressed = new Set<string>();
-  if (best.flags.weekly && weekly?.id) suppressed.add(weekly.id);
-  if (best.flags.monthly && monthly?.id) suppressed.add(monthly.id);
+  // Keep weekly/monthly board cards in the feed (published Mon 10:00 / 1st 10:00 IST).
+  // Still stamp honor badges onto the best matching deal card when eligible.
+  const out = list.map((i) => {
+    if (i.id !== best!.item.id) return i;
+    const merged = new Set([...(i.honorBadges || []), ...badges]);
+    return { ...i, honorBadges: Array.from(merged) };
+  });
 
-  const out = list
-    .filter((i) => !suppressed.has(i.id))
-    .map((i) => {
-      if (i.id !== best!.item.id) return i;
-      const merged = new Set([...(i.honorBadges || []), ...badges]);
-      return { ...i, honorBadges: Array.from(merged) };
-    });
-
-  return { items: out, suppressedPerformerIds: Array.from(suppressed) };
+  return { items: out, suppressedPerformerIds: [] };
 }

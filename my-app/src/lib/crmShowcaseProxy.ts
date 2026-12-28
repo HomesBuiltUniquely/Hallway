@@ -1226,11 +1226,12 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         loadFrozenBookingRecognitionByLead,
         repairBookingRecognitionMovedLater,
       } = await import('./hallwayBookingRecognitionFreeze');
+      let freezeByLead = new Map<string, string>();
       try {
         const freezePool = getPool();
         await ensureHallwaySchema();
         await repairBookingRecognitionMovedLater(freezePool);
-        const freezeByLead = await loadFrozenBookingRecognitionByLead(freezePool);
+        freezeByLead = await loadFrozenBookingRecognitionByLead(freezePool);
         monthBookingDeals = applyFrozenRecognitionToDeals(monthBookingDeals, freezeByLead);
       } catch (freezeErr) {
         console.warn('[hallway/feed] recognition freeze skipped:', freezeErr);
@@ -1287,6 +1288,12 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         const copy = bookingWinnerCopy(d);
         if (copy.quote <= 0) continue;
         const cardId = d.canonicalAnnouncementId || `crm-booking-${d.id}`;
+        const firstSeen =
+          d.createdAt && !Number.isNaN(new Date(d.createdAt).getTime())
+            ? d.createdAt
+            : copy.ymd
+              ? `${copy.ymd}T12:00:00+05:30`
+              : undefined;
         feed.push({
           id: cardId,
           type: 'booking',
@@ -1295,6 +1302,7 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
           content: copy.content,
           quoteFormatted: copy.amount,
           timestamp: copy.ymd,
+          createdAt: firstSeen,
           author: { name: copy.repName, avatar: null, team: copy.teamName },
           department: 'Sales',
           rawBooking: {
@@ -1320,17 +1328,23 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { loadBookingDealsForDateRange } = await import('./hallwayBookingFeedFromCrm');
       const weeklyCtx = resolveWeeklyPerformerContext(now);
       const scoring = weeklyCtx.scoringBounds;
-      // Prefer frozen month deals so CRM re-entry dates cannot eject a deal from the scored week.
-      let weekDeals = monthWinners.filter(
+      // Score the completed week from CRM (then apply Hallway recognition freeze).
+      const weekDealsRaw = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
+      const weekDealsFrozen = applyFrozenRecognitionToDeals(weekDealsRaw, freezeByLead);
+      const weekFromMonth = monthWinners.filter(
         (d: { listingDate?: string }) =>
           Boolean(d.listingDate) &&
           d.listingDate! >= scoring.mondayYmd &&
           d.listingDate! <= scoring.sundayYmd
       );
-      if (weekDeals.length === 0) {
-        const weekDealsRaw = await loadBookingDealsForDateRange(scoring.mondayYmd, scoring.sundayYmd);
-        weekDeals = dedupeBookingDealsForFeed(weekDealsRaw).winners;
+      const weekById = new Map<string, any>();
+      for (const d of [
+        ...dedupeBookingDealsForFeed(weekDealsFrozen).winners,
+        ...weekFromMonth,
+      ]) {
+        weekById.set(String(d.id), d);
       }
+      const weekDeals = [...weekById.values()];
       const weekly = tallyBookingTotals(
         weekDeals,
         scoring.weekFromMs,
@@ -1340,9 +1354,29 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       );
 
       const boardCards: any[] = [];
+      const { loadPersistedPeriodPerformerCard } = await import('./hallwayPeriodPerformerCards');
+      let periodPool: ReturnType<typeof getPool> | null = null;
+      try {
+        periodPool = getPool();
+        await ensureHallwaySchema();
+      } catch {
+        periodPool = null;
+      }
 
       const { shouldPublishWeeklyTopPerformerCard } = await import('./hallwayWeeklyPerformer');
-      if (weekly.winner && weekly.winner.total > 0 && shouldPublishWeeklyTopPerformerCard(now)) {
+      const persistedWeekly = periodPool
+        ? await loadPersistedPeriodPerformerCard(periodPool, weeklyCtx.cardId)
+        : null;
+      if (persistedWeekly) {
+        boardCards.push({
+          ...persistedWeekly,
+          title: 'Top Performer of the Week',
+          timestamp: persistedWeekly.timestamp?.startsWith('Week of')
+            ? persistedWeekly.timestamp
+            : `Week of ${weeklyCtx.label}`,
+          createdAt: weeklyCtx.cardCreatedAtIso,
+        });
+      } else if (weekly.winner && weekly.winner.total > 0 && shouldPublishWeeklyTopPerformerCard(now)) {
         const weekAmount = formatQuote(weekly.winner.total);
         const weekMondayYmd = scoring.mondayYmd;
         boardCards.push({
@@ -1369,19 +1403,14 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       const { resolveMonthlyPerformerContext } = await import('./hallwayMonthlyPerformer');
       const monthlyCtx = resolveMonthlyPerformerContext(now);
       const scoringMonth = monthlyCtx.scoringBounds;
-      let monthDeals = monthWinners.filter(
-        (d: { listingDate?: string }) =>
-          Boolean(d.listingDate) &&
-          d.listingDate! >= scoringMonth.dateFrom &&
-          d.listingDate! <= scoringMonth.dateTo
+      // Always score the completed calendar month from CRM — never reuse this-month winners only.
+      const monthDealsRaw = await loadBookingDealsForDateRange(
+        scoringMonth.dateFrom,
+        scoringMonth.dateTo
       );
-      if (monthDeals.length === 0) {
-        const monthDealsRaw = await loadBookingDealsForDateRange(
-          scoringMonth.dateFrom,
-          scoringMonth.dateTo
-        );
-        monthDeals = dedupeBookingDealsForFeed(monthDealsRaw).winners;
-      }
+      const monthDeals = dedupeBookingDealsForFeed(
+        applyFrozenRecognitionToDeals(monthDealsRaw, freezeByLead)
+      ).winners;
       const monthly = tallyBookingTotals(
         monthDeals,
         scoringMonth.fromMs,
@@ -1391,7 +1420,19 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
       );
 
       const { shouldPublishMonthlyTopPerformerCard } = await import('./hallwayMonthlyPerformer');
-      if (
+      const persistedMonthly = periodPool
+        ? await loadPersistedPeriodPerformerCard(periodPool, monthlyCtx.monthlyCardId)
+        : null;
+      if (persistedMonthly) {
+        boardCards.push({
+          ...persistedMonthly,
+          title: `Top Performer of ${monthlyCtx.monthLabel}`,
+          timestamp: persistedMonthly.timestamp?.startsWith('Month of')
+            ? persistedMonthly.timestamp
+            : `Month of ${monthlyCtx.monthLabel}`,
+          createdAt: monthlyCtx.cardCreatedAtIso,
+        });
+      } else if (
         monthly.winner &&
         monthly.winner.total > 0 &&
         shouldPublishMonthlyTopPerformerCard(now)
@@ -1418,6 +1459,8 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
         });
       }
 
+      // ₹1 Cr milestone: always live from confirmed CRM BOOKING + punch totals for the
+      // scored month (same deal set as Deals & Bookings). Do not freeze a stale DB copy.
       const ONE_CRORE_INR = 10_000_000;
       if (monthly.companyTotal >= ONE_CRORE_INR && shouldPublishMonthlyTopPerformerCard(now)) {
         const achieved = formatQuote(monthly.companyTotal);
@@ -1462,6 +1505,14 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
           './reconcileOrphanBookingAnnouncements'
         );
         try {
+          const { purgeTokenStageBookingAnnouncements } = await import(
+            './hallwayConfirmedBookingGuard'
+          );
+          await purgeTokenStageBookingAnnouncements(pool);
+        } catch (purgeErr) {
+          console.warn('[hallway/feed] token booking purge skipped:', purgeErr);
+        }
+        try {
           await runOrphanBookingAnnouncementReconcile(pool, { limit: 20 });
         } catch (reconcileErr) {
           console.warn('[hallway/feed] booking story reconcile skipped:', reconcileErr);
@@ -1505,9 +1556,31 @@ async function sanitizeHallwayFeedPayload(payload: UpstreamPayload): Promise<Ups
           const copy = bookingWinnerCopy(d);
           const cardId = d.canonicalAnnouncementId || `crm-booking-${d.id}`;
           try {
-            await patchBookingAnnouncementCopy(pool, cardId, copy.title, copy.content, copy.ymd);
+            await patchBookingAnnouncementCopy(pool, cardId, copy.title, copy.content, copy.ymd, {
+              name: copy.repName,
+              team: copy.teamName,
+            });
           } catch {
             /* best-effort */
+          }
+        }
+        const liveMilestone = boardCards.find(
+          (c: { id?: string; registerKind?: string }) =>
+            c.registerKind === 'milestone' || String(c.id || '').startsWith('crm-month-milestone-')
+        );
+        if (liveMilestone?.id && liveMilestone.title && liveMilestone.content) {
+          try {
+            await pool.query(
+              `UPDATE announcements SET title = ?, content = ?, timestamp_text = ? WHERE id = ?`,
+              [
+                liveMilestone.title,
+                liveMilestone.content,
+                liveMilestone.timestamp || `Month of ${monthlyCtx.monthLabel}`,
+                liveMilestone.id,
+              ]
+            );
+          } catch {
+            /* best-effort — ensureCrmFeedAnnouncementTimestamp still inserts if missing */
           }
         }
 

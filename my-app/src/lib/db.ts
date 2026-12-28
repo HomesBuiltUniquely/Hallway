@@ -598,10 +598,17 @@ export async function getAnnouncements() {
   try {
     const pool = getPool();
     await ensureHallwaySchema();
+    try {
+      const { purgeTokenStageBookingAnnouncements } = await import('./hallwayConfirmedBookingGuard');
+      await purgeTokenStageBookingAnnouncements(pool);
+    } catch (purgeErr) {
+      console.warn('[hallway] token booking purge skipped:', purgeErr);
+    }
     const [rows] = await pool.query<any[]>(
       `SELECT a.*,
               DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
        FROM announcements a
+       WHERE a.id NOT LIKE 'crm-booking-token-%'
        ORDER BY a.created_at DESC, a.id DESC`
     );
 
@@ -619,6 +626,7 @@ export async function getAnnouncements() {
         `SELECT a.*,
                 DATE_FORMAT(a.created_at, '%Y-%m-%d %H:%i:%s') AS created_at_wall
          FROM announcements a
+         WHERE a.id NOT LIKE 'crm-booking-token-%'
          ORDER BY a.created_at DESC, a.id DESC`
       );
       rows.push(...seededRows);
@@ -1169,11 +1177,30 @@ export async function patchBookingAnnouncementCopy(
   id: string,
   title: string,
   content: string,
-  timestampText?: string | null
+  timestampText?: string | null,
+  author?: { name?: string; team?: string } | null
 ): Promise<void> {
   await ensureHallwaySchema();
+  const authorName = author?.name ? String(author.name).trim() : '';
+  const authorTeam = author?.team ? String(author.team).trim() : '';
   if (timestampText && /^\d{4}-\d{2}-\d{2}$/.test(timestampText.slice(0, 10))) {
     const ymd = timestampText.slice(0, 10);
+    if (authorName) {
+      await pool.query(
+        `UPDATE announcements
+         SET title = ?, content = ?,
+             author_name = ?, author_team = COALESCE(NULLIF(?, ''), author_team),
+             timestamp_text = CASE
+               WHEN timestamp_text REGEXP '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                    AND timestamp_text <= ?
+                 THEN timestamp_text
+               ELSE ?
+             END
+         WHERE id = ?`,
+        [title, content, authorName, authorTeam, ymd, ymd, id]
+      );
+      return;
+    }
     await pool.query(
       `UPDATE announcements
        SET title = ?, content = ?,
@@ -1185,6 +1212,16 @@ export async function patchBookingAnnouncementCopy(
            END
        WHERE id = ?`,
       [title, content, ymd, ymd, id]
+    );
+    return;
+  }
+  if (authorName) {
+    await pool.query(
+      `UPDATE announcements
+       SET title = ?, content = ?,
+           author_name = ?, author_team = COALESCE(NULLIF(?, ''), author_team)
+       WHERE id = ?`,
+      [title, content, authorName, authorTeam, id]
     );
     return;
   }
@@ -1275,9 +1312,16 @@ export async function ensureCrmFeedAnnouncementTimestamp(
   }
 
   let insertAt: Date | string = new Date();
-  if (isPeriod && item.createdAt) {
+  if (item.createdAt) {
     const parsed = new Date(item.createdAt);
     if (!Number.isNaN(parsed.getTime())) insertAt = parsed;
+  } else if (
+    !isPeriod &&
+    timestampText &&
+    /^\d{4}-\d{2}-\d{2}$/.test(timestampText.slice(0, 10))
+  ) {
+    // Booking cards: first-seen = recognition day (never "now" on restore/reinsert).
+    insertAt = `${timestampText.slice(0, 10)}T12:00:00+05:30`;
   }
 
   const postType =

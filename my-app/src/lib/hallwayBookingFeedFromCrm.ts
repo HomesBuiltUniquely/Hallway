@@ -194,11 +194,57 @@ function normalizeCrmLeadTable(leadType: unknown): (typeof CRM_LEAD_TABLES)[numb
     : null;
 }
 
+/** Normalize CRM person labels for role matching (Alice / alice_a / Uma_S). */
+export function bookingPersonKey(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s.\-]+/g, '');
+}
+
+/**
+ * PRESALES_* CRM users must not own Deals & Bookings credit — leads often still
+ * list them as assignee after handoff; credit the sales submitter instead.
+ */
+export async function loadCrmPresalesPersonKeys(crmDb: string): Promise<Set<string>> {
+  const pool = getPool();
+  const keys = new Set<string>();
+  try {
+    const [rows]: any = await pool.query(
+      `SELECT full_name, username
+       FROM ${crmDb}.users
+       WHERE UPPER(REPLACE(COALESCE(role, ''), ' ', '_')) LIKE '%PRESALES%'`
+    );
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const a = bookingPersonKey(row.full_name);
+      const b = bookingPersonKey(row.username);
+      if (a) keys.add(a);
+      if (b) keys.add(b);
+    }
+  } catch {
+    /* CRM users unavailable — leave empty (no filter) */
+  }
+  return keys;
+}
+
+export function isPresalesBookingCredit(
+  name: string | null | undefined,
+  presalesKeys: Set<string>
+): boolean {
+  const key = bookingPersonKey(name);
+  return Boolean(key) && presalesKeys.has(key);
+}
+
+export type BookingAssigneeResolution = {
+  map: Map<string, string>;
+  presalesKeys: Set<string>;
+};
+
 /** Credit sales executive from lead.assignee; fall back to form submitter. */
 export async function resolveBookingAssigneeMap(
   rows: Array<{ lead_id?: unknown; lead_type?: unknown }>,
   crmDb: string
-): Promise<Map<string, string>> {
+): Promise<BookingAssigneeResolution> {
   const pool = getPool();
   const byTable = new Map<string, Set<number>>();
   for (const r of rows) {
@@ -210,6 +256,7 @@ export async function resolveBookingAssigneeMap(
     byTable.set(table, set);
   }
 
+  const presalesKeys = await loadCrmPresalesPersonKeys(crmDb);
   const out = new Map<string, string>();
   for (const table of CRM_LEAD_TABLES) {
     const ids = byTable.get(table);
@@ -224,26 +271,39 @@ export async function resolveBookingAssigneeMap(
       );
       for (const row of Array.isArray(leadRows) ? leadRows : []) {
         const assignee = String(row.assignee || '').trim();
-        if (assignee) out.set(`${table}:${Number(row.id)}`, assignee);
+        // Skip PRESALES assignees — booking credit belongs to sales.
+        if (!assignee || isPresalesBookingCredit(assignee, presalesKeys)) continue;
+        out.set(`${table}:${Number(row.id)}`, assignee);
       }
     } catch {
       /* table missing or permission — skip */
     }
   }
-  return out;
+  return { map: out, presalesKeys };
 }
 
 export function bookingAssignForRow(
   r: { lead_id?: unknown; lead_type?: unknown; submitted_by_name?: unknown },
-  assigneeMap: Map<string, string>
+  assigneeMap: Map<string, string>,
+  presalesKeys?: Set<string>
 ): string {
   const table = normalizeCrmLeadTable(r.lead_type);
   const id = Number(r.lead_id);
+  const submitter = String(r.submitted_by_name || '').trim();
   if (table && Number.isFinite(id) && id > 0) {
     const fromLead = assigneeMap.get(`${table}:${id}`);
-    if (fromLead) return formatPersonName(fromLead) || fromLead;
+    if (fromLead && !isPresalesBookingCredit(fromLead, presalesKeys || new Set())) {
+      return formatPersonName(fromLead) || fromLead;
+    }
   }
-  return String(r.submitted_by_name || '').trim();
+  if (submitter && !isPresalesBookingCredit(submitter, presalesKeys || new Set())) {
+    return submitter;
+  }
+  // No sales credit available — drop rather than show PRESALES on Deals & Bookings.
+  if (presalesKeys && submitter && isPresalesBookingCredit(submitter, presalesKeys)) {
+    return '';
+  }
+  return submitter;
 }
 
 /** Celebration webhooks often send submitter name — resolve lead.assignee from booking id. */
@@ -262,8 +322,8 @@ export async function resolveBookingAssigneeForBookingId(bookingId: string): Pro
     );
     const r = Array.isArray(rows) ? rows[0] : null;
     if (!r) return null;
-    const assigneeMap = await resolveBookingAssigneeMap([r], crmDb);
-    const assign = bookingAssignForRow(r, assigneeMap);
+    const { map, presalesKeys } = await resolveBookingAssigneeMap([r], crmDb);
+    const assign = bookingAssignForRow(r, map, presalesKeys);
     return assign || null;
   } catch {
     return null;
@@ -388,10 +448,10 @@ export async function loadBookingDealsForPeriod(
     rows = Array.isArray(rangeRows) ? rangeRows : [];
   }
 
-  const assigneeMap = await resolveBookingAssigneeMap(rows, crmDb);
+  const { map, presalesKeys } = await resolveBookingAssigneeMap(rows, crmDb);
   const out: HallwayMonthBookingDeal[] = [];
   for (const r of rows) {
-    const mapped = mapRow(r, dateFrom, dateTo, bookingAssignForRow(r, assigneeMap));
+    const mapped = mapRow(r, dateFrom, dateTo, bookingAssignForRow(r, map, presalesKeys));
     if (mapped) out.push(mapped);
   }
   out.sort((a, b) => (a.listingDate < b.listingDate ? 1 : a.listingDate > b.listingDate ? -1 : 0));
@@ -455,10 +515,10 @@ export async function loadBookingDealsForDateRange(
   );
 
   const rowList = Array.isArray(rows) ? rows : [];
-  const assigneeMap = await resolveBookingAssigneeMap(rowList, crmDb);
+  const { map, presalesKeys } = await resolveBookingAssigneeMap(rowList, crmDb);
   const out: HallwayMonthBookingDeal[] = [];
   for (const r of rowList) {
-    const mapped = mapRow(r, dateFrom, dateTo, bookingAssignForRow(r, assigneeMap));
+    const mapped = mapRow(r, dateFrom, dateTo, bookingAssignForRow(r, map, presalesKeys));
     if (mapped) out.push(mapped);
   }
   out.sort((a, b) => (a.listingDate < b.listingDate ? 1 : a.listingDate > b.listingDate ? -1 : 0));
@@ -498,10 +558,10 @@ export async function loadBookingsByIds(bookingIds: string[]): Promise<HallwayMo
   );
 
   const rowList = Array.isArray(rows) ? rows : [];
-  const assigneeMap = await resolveBookingAssigneeMap(rowList, crmDb);
+  const { map, presalesKeys } = await resolveBookingAssigneeMap(rowList, crmDb);
   const out: HallwayMonthBookingDeal[] = [];
   for (const r of rowList) {
-    const mapped = mapRow(r, null, null, bookingAssignForRow(r, assigneeMap));
+    const mapped = mapRow(r, null, null, bookingAssignForRow(r, map, presalesKeys));
     if (mapped) out.push(mapped);
   }
   return out;

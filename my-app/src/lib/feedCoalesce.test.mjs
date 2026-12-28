@@ -95,18 +95,13 @@ function coalesceMirror(items, { scoringFrom, scoringTo, monthKey, weekLabel }) 
   if (best.flags.weekly) badges.push(`Top of the week · Week of ${weekLabel}`);
   if (best.flags.monthly) badges.push(`Leading November`);
 
-  const suppressed = new Set();
-  if (best.flags.weekly && weekly?.id) suppressed.add(weekly.id);
-  if (best.flags.monthly && monthly?.id) suppressed.add(monthly.id);
-
-  return items
-    .filter((i) => !suppressed.has(i.id))
-    .map((i) =>
-      i.id === best.item.id ? { ...i, honorBadges: badges } : i
-    );
+  // Keep period board cards; stamp honors onto the matching deal.
+  return items.map((i) =>
+    i.id === best.item.id ? { ...i, honorBadges: badges } : i
+  );
 }
 
-// Full stack — one deal + both badges
+// Full stack — deal gets badges; weekly + monthly cards stay visible
 {
   const items = [
     {
@@ -135,12 +130,13 @@ function coalesceMirror(items, { scoringFrom, scoringTo, monthKey, weekLabel }) 
     monthKey: '2026-11',
     weekLabel: '16–22 Nov',
   });
-  assert.equal(out.length, 1);
-  assert.equal(out[0].id, 'crm-booking-1');
-  assert.equal(out[0].honorBadges?.length, 2);
+  assert.equal(out.length, 3);
+  assert.equal(out.find((i) => i.id === 'crm-booking-1').honorBadges?.length, 2);
+  assert.equal(out.some((i) => i.id === 'crm-weekly-top-2026-11-16'), true);
+  assert.equal(out.some((i) => i.id === 'crm-monthly-top-2026-11'), true);
 }
 
-// Weekly-only match (no monthly) — suppress weekly, keep monthly card
+// Weekly match — weekly board card remains; monthly board stays
 {
   const items = [
     {
@@ -169,8 +165,9 @@ function coalesceMirror(items, { scoringFrom, scoringTo, monthKey, weekLabel }) 
     monthKey: '2026-10',
     weekLabel: '16–22 Nov',
   });
-  assert.equal(out.length, 2);
+  assert.equal(out.length, 3);
   assert.equal(out.some((i) => i.id === 'crm-booking-1'), true);
+  assert.equal(out.some((i) => i.id === 'crm-weekly-top-2026-11-16'), true);
   assert.equal(out.some((i) => i.id === 'crm-monthly-top-2026-10'), true);
   assert.equal(out.find((i) => i.id === 'crm-booking-1').honorBadges?.length, 1);
 }
@@ -258,9 +255,10 @@ function coalesceMirror(items, { scoringFrom, scoringTo, monthKey, weekLabel }) 
     monthKey: '2026-10',
     weekLabel: '16–22 Nov',
   });
-  assert.equal(out.length, 2);
+  assert.equal(out.length, 3);
   assert.equal(out.find((i) => i.id === 'crm-booking-nov22')?.honorBadges?.length, 1);
   assert.equal(out.find((i) => i.id === 'crm-booking-nov1')?.honorBadges?.length || 0, 0);
+  assert.equal(out.some((i) => i.id === 'crm-weekly-top-2026-11-16'), true);
 }
 
 // Amount mismatch — no coalesce

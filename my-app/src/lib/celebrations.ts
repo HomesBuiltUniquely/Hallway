@@ -172,10 +172,12 @@ export async function createCelebration(input: {
   }
 
   const id = `cele-${bookingId}-${milestone}`.slice(0, 64);
+  // Token celebrations must NEVER use crm-booking-{uuid} — that pollutes the BOOKING feed.
+  // Hallway deals cards = CRM BOOKING tab + punch only; tokens stay on crm-booking-token-*.
   const announcementId =
     milestone === 'booking_confirmed'
-      ? `crm-booking-${bookingId}-confirmed`
-      : `crm-booking-${bookingId}`;
+      ? `crm-booking-${bookingId}`
+      : `crm-booking-token-${bookingId}`;
   const branch = String(input.branchName || '').trim() || 'Hub';
   const amountLabel = formatQuoteInr(quote);
   const who = customer ? `${customer}'s home` : 'a home';
@@ -209,7 +211,8 @@ export async function createCelebration(input: {
   );
 
   const created = Number(result?.affectedRows) === 1;
-  if (created) {
+  // Only confirmed bookings get a Deals & Bookings feed card (CRM BOOKING + punch).
+  if (created && milestone === 'booking_confirmed') {
     await ensureAnnouncementExists(pool, announcementId, {
       type: 'booking',
       title: titleFor(type, salesperson),

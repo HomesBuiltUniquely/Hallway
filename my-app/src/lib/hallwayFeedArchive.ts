@@ -8,6 +8,7 @@ import {
   bookingCustomerCollapseKey,
   bookingStoryKeyFromAnnouncement,
 } from './hallwayBookingStoryKey';
+import { matchKeysForBookingAnnouncement } from './hallwayConfirmedBookingGuard';
 
 const BOOKING_CARD_PREFIX = 'crm-booking-';
 const TOKEN_BOOKING_PREFIX = 'crm-booking-token-';
@@ -80,6 +81,11 @@ export function mergeArchivedBookingsIntoMap(
     cleanContent: (raw?: string) => string;
     /** Canonical + legacy ids currently on the live CRM feed — do not inject orphan legacy rows */
     liveBookingAnnouncementIds?: Set<string>;
+    /**
+     * CRM BOOKING-tab match keys (lead / customer / story). When set, archive cards
+     * must match — token-stage ghosts never re-enter the feed.
+     */
+    confirmedBookingKeys?: Set<string>;
   }
 ): void {
   const {
@@ -90,6 +96,7 @@ export function mergeArchivedBookingsIntoMap(
     viewerKey,
     cleanContent,
     liveBookingAnnouncementIds,
+    confirmedBookingKeys,
   } = options;
 
   const canonicalKeysLive = new Set<string>();
@@ -115,6 +122,20 @@ export function mergeArchivedBookingsIntoMap(
     const archived = bookingPostFromDbAnnouncement(raw);
     if (!archived?.id) continue;
     if (postsMap.has(archived.id)) continue;
+
+    const archMatchKeys = matchKeysForBookingAnnouncement({
+      id: archived.id,
+      title: archived.title,
+      content: archived.content,
+      authorName: archived.author?.name,
+    });
+    // CRM BOOKING + punch only — never re-inject token-stage celebration ghosts.
+    if (confirmedBookingKeys && confirmedBookingKeys.size > 0) {
+      const liveHit = liveBookingAnnouncementIds?.has(archived.id);
+      const confirmedHit = archMatchKeys.some((k) => confirmedBookingKeys.has(k));
+      if (!liveHit && !confirmedHit) continue;
+    }
+
     if (
       isAliasBookingAnnouncementId(archived.id) &&
       liveBookingAnnouncementIds &&
