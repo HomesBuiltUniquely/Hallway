@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { BugEvidenceDto, BugEvidenceUploadMetadataDto } from '../types/supportBugApi';
 import {
   bugEvidenceMaxBytesForMime,
@@ -12,6 +12,10 @@ import {
 export const BUG_EVIDENCE_MAX_BYTES = 8 * 1024 * 1024;
 
 function dataRoot(): string {
+  // Vercel/serverless: only /tmp is writable (project dir is read-only).
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return path.join('/tmp', 'support-bugs');
+  }
   return path.join(process.cwd(), '.data', 'support-bugs');
 }
 
@@ -36,12 +40,16 @@ export function isSupportBugS3Configured(): boolean {
 
 function s3Client(): S3Client {
   return new S3Client({
-    region: process.env.AWS_REGION || 'ap-south-2',
+    region: (process.env.AWS_REGION || 'ap-south-2').trim(),
     credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID || '',
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || '',
+      accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
+      secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
     },
   });
+}
+
+function pendingMetaS3Key(id: string): string {
+  return `${bugEvidencePrefix()}pending/${id}.json`;
 }
 
 function publicUrlForS3Key(key: string): string {
@@ -79,9 +87,35 @@ type PendingMeta = {
   createdAt: string;
 };
 
+async function writePendingMeta(record: PendingMeta): Promise<void> {
+  await ensureDirs();
+  await writeFile(path.join(pendingDir(), `${record.id}.json`), JSON.stringify(record));
+  if (isSupportBugS3Configured()) {
+    await s3Client().send(
+      new PutObjectCommand({
+        Bucket: bucketName(),
+        Key: pendingMetaS3Key(record.id),
+        Body: JSON.stringify(record),
+        ContentType: 'application/json',
+      })
+    );
+  }
+}
+
 async function readPendingMeta(id: string): Promise<PendingMeta | null> {
   try {
     const raw = await readFile(path.join(pendingDir(), `${id}.json`), 'utf8');
+    return JSON.parse(raw) as PendingMeta;
+  } catch {
+    // fall through — e.g. another serverless instance handled the upload
+  }
+  if (!isSupportBugS3Configured()) return null;
+  try {
+    const res = await s3Client().send(
+      new GetObjectCommand({ Bucket: bucketName(), Key: pendingMetaS3Key(id) })
+    );
+    const raw = await res.Body?.transformToString();
+    if (!raw) return null;
     return JSON.parse(raw) as PendingMeta;
   } catch {
     return null;
@@ -118,7 +152,6 @@ export async function uploadBugEvidenceFile(
       })
     );
     const url = publicUrlForS3Key(key);
-    await ensureDirs();
     const record: PendingMeta = {
       id,
       fileName: safeName,
@@ -132,7 +165,7 @@ export async function uploadBugEvidenceFile(
       url,
       createdAt: new Date().toISOString(),
     };
-    await writeFile(path.join(pendingDir(), `${id}.json`), JSON.stringify(record));
+    await writePendingMeta(record);
     return { id, url };
   }
 
@@ -153,7 +186,7 @@ export async function uploadBugEvidenceFile(
     url,
     createdAt: new Date().toISOString(),
   };
-  await writeFile(path.join(pendingDir(), `${id}.json`), JSON.stringify(record));
+  await writePendingMeta(record);
   return { id, url };
 }
 

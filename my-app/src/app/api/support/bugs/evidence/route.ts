@@ -59,6 +59,7 @@ export async function POST(request: Request) {
     const result = await uploadBugEvidenceFile(buffer, contentType, file.name, meta);
     return NextResponse.json({ success: true, ...result }, { status: 201 });
   } catch (err: unknown) {
+    console.error('POST /api/support/bugs/evidence failed:', err);
     const message = err instanceof Error ? err.message : 'UPLOAD_FAILED';
     const status = message === 'FILE_TOO_LARGE' || message === 'INVALID_TYPE' ? 400 : 500;
     return NextResponse.json(
