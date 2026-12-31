@@ -19,9 +19,13 @@ import type {
 import type { EvidenceDraft } from '../../lib/employeeBugs';
 import { drawAnnotationShape as drawShape } from '../../lib/bugEvidenceDraw';
 import {
+  BUG_EVIDENCE_MULTIPART_CHUNK_BYTES,
   bugEvidenceMaxBytesForMime,
+  bugEvidenceMediaKind,
+  inferBugEvidenceContentType,
   isBugEvidenceAllowedMime,
   isBugEvidenceVideoMime,
+  shouldUseBugEvidencePresignedUpload,
 } from '../../lib/bugEvidenceLimits';
 import { useApp } from '../../context/AppContext';
 
@@ -604,17 +608,8 @@ export function BugEvidenceEditor({
     ]);
   };
 
-  const mimeForUploadFile = (file: File): string => {
-    if (file.type) return file.type;
-    const lower = file.name.toLowerCase();
-    if (lower.endsWith('.mp4')) return 'video/mp4';
-    if (lower.endsWith('.webm')) return 'video/webm';
-    if (lower.endsWith('.mov')) return 'video/quicktime';
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-    return file.type;
-  };
+  const mimeForUploadFile = (file: File): string =>
+    inferBugEvidenceContentType(file.name, file.type);
 
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
@@ -816,33 +811,227 @@ export function BugEvidenceEditor({
 
 export type EvidenceUploadResult = { id: string; url: string };
 
+async function readEvidenceApiJson(res: Response): Promise<{
+  id?: string;
+  url?: string;
+  uploadUrl?: string;
+  uploadHeaders?: Record<string, string>;
+  sessionId?: string;
+  partSize?: number;
+  totalParts?: number;
+  message?: string;
+  code?: string;
+}> {
+  const text = await res.text();
+  if (!text.trim()) {
+    return {};
+  }
+  try {
+    return JSON.parse(text) as {
+      id?: string;
+      url?: string;
+      uploadUrl?: string;
+      uploadHeaders?: Record<string, string>;
+      sessionId?: string;
+      partSize?: number;
+      totalParts?: number;
+      message?: string;
+      code?: string;
+    };
+  } catch {
+    if (res.status === 404) {
+      throw new Error('Evidence upload API is not deployed. Redeploy the app with the bug-report branch.');
+    }
+    throw new Error(
+      res.status === 413
+        ? 'Upload is too large for this server. Videos up to 50 MB use chunked upload.'
+        : text.slice(0, 120) || 'Evidence upload failed.'
+    );
+  }
+}
+
+async function uploadEvidenceDraftChunkedS3(
+  actor: { name?: string; email?: string; role?: string },
+  draft: EvidenceDraft,
+  contentType: string,
+  fileName: string,
+  metadata: BugEvidenceUploadMetadataDto
+): Promise<EvidenceUploadResult> {
+  const initRes = await fetch('/api/support/bugs/evidence/multipart/init', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      actor,
+      contentType,
+      fileName,
+      fileSize: draft.blob.size,
+      metadata,
+    }),
+  });
+  const initData = await readEvidenceApiJson(initRes);
+  const requiresChunked = shouldUseBugEvidencePresignedUpload(
+    draft.blob.size,
+    contentType,
+    fileName
+  );
+  if (initData.code === 'S3_NOT_CONFIGURED') {
+    if (requiresChunked) {
+      throw new Error(
+        'Large/video uploads need S3 on the server (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET_NAME on Vercel).'
+      );
+    }
+    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
+  }
+  if (!initRes.ok || !initData.sessionId || !initData.id) {
+    throw new Error(initData.message || 'Could not start chunked evidence upload.');
+  }
+
+  const partSize = initData.partSize || BUG_EVIDENCE_MULTIPART_CHUNK_BYTES;
+  const totalParts =
+    initData.totalParts || Math.ceil(draft.blob.size / partSize);
+  let partNumber = 1;
+  for (let offset = 0; offset < draft.blob.size; offset += partSize) {
+    const slice = draft.blob.slice(offset, offset + partSize);
+    const form = new FormData();
+    form.append('actor', JSON.stringify(actor));
+    form.append('sessionId', initData.sessionId);
+    form.append('partNumber', String(partNumber));
+    form.append('chunk', slice, `part-${partNumber}`);
+    const partRes = await fetch('/api/support/bugs/evidence/multipart/part', {
+      method: 'POST',
+      body: form,
+    });
+    const partData = await readEvidenceApiJson(partRes);
+    if (!partRes.ok) {
+      throw new Error(partData.message || `Failed to upload part ${partNumber} of ${totalParts}.`);
+    }
+    partNumber += 1;
+  }
+
+  const completeRes = await fetch('/api/support/bugs/evidence/multipart/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actor, sessionId: initData.sessionId }),
+  });
+  const completeData = await readEvidenceApiJson(completeRes);
+  if (!completeRes.ok || !completeData.id) {
+    throw new Error(completeData.message || 'Failed to finalize evidence upload.');
+  }
+  return { id: completeData.id, url: completeData.url || initData.url || '' };
+}
+
+/** Presign API remains available; browser PUT needs S3 CORS. Prefer chunked upload in UI. */
+async function uploadEvidenceDraftViaPresignedS3(
+  actor: { name?: string; email?: string; role?: string },
+  draft: EvidenceDraft,
+  contentType: string,
+  fileName: string,
+  metadata: BugEvidenceUploadMetadataDto
+): Promise<EvidenceUploadResult> {
+  const presignRes = await fetch('/api/support/bugs/evidence/presign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      actor,
+      contentType,
+      fileName,
+      fileSize: draft.blob.size,
+      metadata,
+    }),
+  });
+  let presignData: Awaited<ReturnType<typeof readEvidenceApiJson>>;
+  try {
+    presignData = await readEvidenceApiJson(presignRes);
+  } catch (e) {
+    if (presignRes.status === 404) {
+      return uploadEvidenceDraftChunkedS3(actor, draft, contentType, fileName, metadata);
+    }
+    throw e;
+  }
+  const requiresDirect = shouldUseBugEvidencePresignedUpload(
+    draft.blob.size,
+    contentType,
+    fileName
+  );
+  if (presignRes.status === 404) {
+    return uploadEvidenceDraftChunkedS3(actor, draft, contentType, fileName, metadata);
+  }
+  if (presignData.code === 'S3_NOT_CONFIGURED') {
+    if (requiresDirect) {
+      throw new Error(
+        'Direct upload requires S3 env vars on the server. Use chunked upload or configure AWS on Vercel.'
+      );
+    }
+    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
+  }
+  if (!presignRes.ok || !presignData.uploadUrl || !presignData.id) {
+    throw new Error(presignData.message || 'Could not start evidence upload.');
+  }
+  const putRes = await fetch(presignData.uploadUrl, {
+    method: 'PUT',
+    headers: { ...(presignData.uploadHeaders || { 'Content-Type': contentType }) },
+    body: draft.blob,
+  });
+  if (!putRes.ok) {
+    throw new Error(
+      'Video upload to storage failed. If this persists, ask admin to allow PUT from this site on the S3 bucket (CORS).'
+    );
+  }
+  return { id: presignData.id, url: presignData.url || '' };
+}
+
+async function uploadEvidenceDraftMultipart(
+  actor: { name?: string; email?: string; role?: string },
+  draft: EvidenceDraft,
+  fileName: string,
+  metadata: BugEvidenceUploadMetadataDto
+): Promise<EvidenceUploadResult> {
+  const form = new FormData();
+  form.append('actor', JSON.stringify(actor));
+  form.append('file', draft.blob, fileName);
+  form.append('metadata', JSON.stringify(metadata));
+  const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
+  const data = await readEvidenceApiJson(res);
+  if (!res.ok || !data.id) {
+    throw new Error(data.message || 'Evidence upload failed.');
+  }
+  return { id: data.id, url: data.url || '' };
+}
+
 export async function uploadEvidenceDrafts(
   actor: { name?: string; email?: string; role?: string },
   drafts: EvidenceDraft[]
 ): Promise<EvidenceUploadResult[]> {
   const uploaded: EvidenceUploadResult[] = [];
   for (const draft of drafts) {
-    const form = new FormData();
-    form.append('actor', JSON.stringify(actor));
-    const fallbackName = draft.blob.type.startsWith('video/')
-      ? 'recording.mp4'
-      : 'screenshot.png';
-    form.append('file', draft.blob, draft.fileName || fallbackName);
-    form.append(
-      'metadata',
-      JSON.stringify({
-        source: draft.source,
-        caption: draft.caption || undefined,
-        annotations: draft.annotations,
-        annotationSpace: draft.annotationSpace,
-      } satisfies BugEvidenceUploadMetadataDto)
-    );
-    const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
-    const data = (await res.json()) as { id?: string; url?: string; message?: string };
-    if (!res.ok || !data.id) {
-      throw new Error(data.message || 'Evidence upload failed.');
+    const fallbackName =
+      bugEvidenceMediaKind({ fileName: draft.fileName, fileType: draft.blob.type }) === 'video'
+        ? 'recording.mp4'
+        : 'screenshot.png';
+    const fileName = draft.fileName || fallbackName;
+    const contentType = inferBugEvidenceContentType(fileName, draft.blob.type);
+    const metadata: BugEvidenceUploadMetadataDto = {
+      source: draft.source,
+      caption: draft.caption || undefined,
+      annotations: draft.annotations,
+      annotationSpace: draft.annotationSpace,
+    };
+    const maxBytes = bugEvidenceMaxBytesForMime(contentType);
+    if (draft.blob.size > maxBytes) {
+      const label = contentType.startsWith('video/') ? '50 MB' : '8 MB';
+      throw new Error(`File exceeds the maximum size (${label}).`);
     }
-    uploaded.push({ id: data.id, url: data.url || '' });
+    if (!isBugEvidenceAllowedMime(contentType)) {
+      throw new Error('Allowed types: JPEG, PNG, WebP, MP4, WebM, or MOV.');
+    }
+
+    if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType, fileName)) {
+      uploaded.push(
+        await uploadEvidenceDraftChunkedS3(actor, draft, contentType, fileName, metadata)
+      );
+    } else {
+      uploaded.push(await uploadEvidenceDraftMultipart(actor, draft, fileName, metadata));
+    }
   }
   return uploaded;
 }
