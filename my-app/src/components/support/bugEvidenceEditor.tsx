@@ -20,6 +20,8 @@ import type { EvidenceDraft } from '../../lib/employeeBugs';
 import { drawAnnotationShape as drawShape } from '../../lib/bugEvidenceDraw';
 import {
   bugEvidenceMaxBytesForMime,
+  bugEvidenceMediaKind,
+  inferBugEvidenceContentType,
   isBugEvidenceAllowedMime,
   isBugEvidenceVideoMime,
   shouldUseBugEvidencePresignedUpload,
@@ -605,17 +607,8 @@ export function BugEvidenceEditor({
     ]);
   };
 
-  const mimeForUploadFile = (file: File): string => {
-    if (file.type) return file.type;
-    const lower = file.name.toLowerCase();
-    if (lower.endsWith('.mp4')) return 'video/mp4';
-    if (lower.endsWith('.webm')) return 'video/webm';
-    if (lower.endsWith('.mov')) return 'video/quicktime';
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-    return file.type;
-  };
+  const mimeForUploadFile = (file: File): string =>
+    inferBugEvidenceContentType(file.name, file.type);
 
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
@@ -880,7 +873,17 @@ async function uploadEvidenceDraftViaPresignedS3(
     }),
   });
   const presignData = await readEvidenceApiJson(presignRes);
+  const requiresPresign = shouldUseBugEvidencePresignedUpload(
+    draft.blob.size,
+    contentType,
+    fileName
+  );
   if (presignData.code === 'S3_NOT_CONFIGURED') {
+    if (requiresPresign) {
+      throw new Error(
+        'Large/video uploads need S3 on the server. Add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET_NAME (and redeploy) on Vercel.'
+      );
+    }
     return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
   }
   if (!presignRes.ok || !presignData.uploadUrl || !presignData.id) {
@@ -905,9 +908,12 @@ export async function uploadEvidenceDrafts(
 ): Promise<EvidenceUploadResult[]> {
   const uploaded: EvidenceUploadResult[] = [];
   for (const draft of drafts) {
-    const contentType = draft.blob.type || 'image/png';
-    const fallbackName = contentType.startsWith('video/') ? 'recording.mp4' : 'screenshot.png';
+    const fallbackName =
+      bugEvidenceMediaKind({ fileName: draft.fileName, fileType: draft.blob.type }) === 'video'
+        ? 'recording.mp4'
+        : 'screenshot.png';
     const fileName = draft.fileName || fallbackName;
+    const contentType = inferBugEvidenceContentType(fileName, draft.blob.type);
     const metadata: BugEvidenceUploadMetadataDto = {
       source: draft.source,
       caption: draft.caption || undefined,
@@ -926,7 +932,7 @@ export async function uploadEvidenceDrafts(
       throw new Error('Allowed types: JPEG, PNG, WebP, MP4, WebM, or MOV.');
     }
 
-    if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType)) {
+    if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType, fileName)) {
       uploaded.push(
         await uploadEvidenceDraftViaPresignedS3(actor, draft, contentType, fileName, metadata)
       );

@@ -4,8 +4,28 @@ export const BUG_EVIDENCE_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 /** Vercel serverless rejects larger request bodies — videos use browser → S3 presigned PUT. */
 export const BUG_EVIDENCE_SERVERLESS_BODY_BYTES = 4 * 1024 * 1024;
 
-export function shouldUseBugEvidencePresignedUpload(fileSize: number, mime: string): boolean {
-  if (isBugEvidenceVideoMime(mime)) return true;
+export function inferBugEvidenceContentType(fileName: string, blobType?: string): string {
+  const type = (blobType || '').trim();
+  if (type && isBugEvidenceAllowedMime(type)) return type;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.mp4')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  return type || 'image/png';
+}
+
+export function shouldUseBugEvidencePresignedUpload(
+  fileSize: number,
+  mime: string,
+  fileName?: string
+): boolean {
+  if (isBugEvidenceVideoMime(mime) || mime.startsWith('video/')) return true;
+  if (fileName && bugEvidenceMediaKind({ fileName, fileType: mime }) === 'video') {
+    return true;
+  }
   return fileSize > BUG_EVIDENCE_SERVERLESS_BODY_BYTES;
 }
 
