@@ -2,7 +2,6 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { BugEvidenceDto, BugEvidenceUploadMetadataDto } from '../types/supportBugApi';
 import {
   bugEvidenceMaxBytesForMime,
@@ -39,27 +38,13 @@ export function isSupportBugS3Configured(): boolean {
   );
 }
 
-function awsCredentials() {
-  return {
-    accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
-    secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
-  };
-}
-
 function s3Client(): S3Client {
   return new S3Client({
     region: (process.env.AWS_REGION || 'ap-south-2').trim(),
-    credentials: awsCredentials(),
-  });
-}
-
-/** Presign for browser PUT — skip flexible checksums (not supported by fetch). */
-function presignS3Client(): S3Client {
-  return new S3Client({
-    region: (process.env.AWS_REGION || 'ap-south-2').trim(),
-    credentials: awsCredentials(),
-    requestChecksumCalculation: 'WHEN_REQUIRED',
-    responseChecksumValidation: 'WHEN_REQUIRED',
+    credentials: {
+      accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
+      secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
+    },
   });
 }
 
@@ -135,58 +120,6 @@ async function readPendingMeta(id: string): Promise<PendingMeta | null> {
   } catch {
     return null;
   }
-}
-
-export async function createPresignedBugEvidenceUpload(
-  contentType: string,
-  fileName: string,
-  fileSize: number,
-  meta: BugEvidenceUploadMetadataDto
-): Promise<{ id: string; url: string; uploadUrl: string; uploadHeaders: Record<string, string> }> {
-  if (!isSupportBugS3Configured()) {
-    throw new Error('S3_NOT_CONFIGURED');
-  }
-  if (!isBugEvidenceAllowedMime(contentType)) {
-    throw new Error('INVALID_TYPE');
-  }
-  const maxBytes = bugEvidenceMaxBytesForMime(contentType);
-  if (fileSize > maxBytes) {
-    throw new Error('FILE_TOO_LARGE');
-  }
-
-  const id = `ev-${randomUUID()}`;
-  const ext = extForContentType(contentType);
-  const defaultStem = contentType.startsWith('video/') ? 'recording' : 'screenshot';
-  const safeName = (fileName || `${defaultStem}.${ext}`).replace(/[^\w.\-]+/g, '_');
-  const key = `${bugEvidencePrefix()}${id}.${ext}`;
-
-  const uploadHeaders: Record<string, string> = { 'Content-Type': contentType };
-  const uploadUrl = await getSignedUrl(
-    presignS3Client(),
-    new PutObjectCommand({
-      Bucket: bucketName(),
-      Key: key,
-      ContentType: contentType,
-    }),
-    { expiresIn: 900 }
-  );
-
-  const url = publicUrlForS3Key(key);
-  const record: PendingMeta = {
-    id,
-    fileName: safeName,
-    fileType: contentType,
-    fileSize,
-    source: meta.source,
-    caption: meta.caption,
-    annotations: meta.annotations || [],
-    annotationSpace: meta.annotationSpace,
-    localFile: '',
-    url,
-    createdAt: new Date().toISOString(),
-  };
-  await writePendingMeta(record);
-  return { id, url, uploadUrl, uploadHeaders };
 }
 
 export async function uploadBugEvidenceFile(

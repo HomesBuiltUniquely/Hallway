@@ -20,11 +20,8 @@ import type { EvidenceDraft } from '../../lib/employeeBugs';
 import { drawAnnotationShape as drawShape } from '../../lib/bugEvidenceDraw';
 import {
   bugEvidenceMaxBytesForMime,
-  bugEvidenceMediaKind,
-  inferBugEvidenceContentType,
   isBugEvidenceAllowedMime,
   isBugEvidenceVideoMime,
-  shouldUseBugEvidencePresignedUpload,
 } from '../../lib/bugEvidenceLimits';
 import { useApp } from '../../context/AppContext';
 
@@ -607,8 +604,17 @@ export function BugEvidenceEditor({
     ]);
   };
 
-  const mimeForUploadFile = (file: File): string =>
-    inferBugEvidenceContentType(file.name, file.type);
+  const mimeForUploadFile = (file: File): string => {
+    if (file.type) return file.type;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.mp4')) return 'video/mp4';
+    if (lower.endsWith('.webm')) return 'video/webm';
+    if (lower.endsWith('.mov')) return 'video/quicktime';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    return file.type;
+  };
 
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
@@ -810,138 +816,33 @@ export function BugEvidenceEditor({
 
 export type EvidenceUploadResult = { id: string; url: string };
 
-async function readEvidenceApiJson(res: Response): Promise<{
-  id?: string;
-  url?: string;
-  uploadUrl?: string;
-  uploadHeaders?: Record<string, string>;
-  message?: string;
-  code?: string;
-}> {
-  const text = await res.text();
-  if (!text.trim()) return {};
-  try {
-    return JSON.parse(text) as {
-      id?: string;
-      url?: string;
-      uploadUrl?: string;
-      uploadHeaders?: Record<string, string>;
-      message?: string;
-      code?: string;
-    };
-  } catch {
-    throw new Error(
-      res.status === 413
-        ? 'File is too large for server upload. Videos up to 50 MB use direct storage upload after deploy.'
-        : text.slice(0, 120) || 'Evidence upload failed.'
-    );
-  }
-}
-
-async function uploadEvidenceDraftMultipart(
-  actor: { name?: string; email?: string; role?: string },
-  draft: EvidenceDraft,
-  fileName: string,
-  metadata: BugEvidenceUploadMetadataDto
-): Promise<EvidenceUploadResult> {
-  const form = new FormData();
-  form.append('actor', JSON.stringify(actor));
-  form.append('file', draft.blob, fileName);
-  form.append('metadata', JSON.stringify(metadata));
-  const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
-  const data = await readEvidenceApiJson(res);
-  if (!res.ok || !data.id) {
-    throw new Error(data.message || 'Evidence upload failed.');
-  }
-  return { id: data.id, url: data.url || '' };
-}
-
-async function uploadEvidenceDraftViaPresignedS3(
-  actor: { name?: string; email?: string; role?: string },
-  draft: EvidenceDraft,
-  contentType: string,
-  fileName: string,
-  metadata: BugEvidenceUploadMetadataDto
-): Promise<EvidenceUploadResult> {
-  const presignRes = await fetch('/api/support/bugs/evidence/presign', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      actor,
-      contentType,
-      fileName,
-      fileSize: draft.blob.size,
-      metadata,
-    }),
-  });
-  const presignData = await readEvidenceApiJson(presignRes);
-  const requiresPresign = shouldUseBugEvidencePresignedUpload(
-    draft.blob.size,
-    contentType,
-    fileName
-  );
-  if (presignData.code === 'S3_NOT_CONFIGURED') {
-    if (requiresPresign) {
-      throw new Error(
-        'Large/video uploads need S3 on the server. Add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET_NAME (and redeploy) on Vercel.'
-      );
-    }
-    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
-  }
-  if (!presignRes.ok || !presignData.uploadUrl || !presignData.id) {
-    throw new Error(presignData.message || 'Could not start evidence upload.');
-  }
-  const putHeaders: Record<string, string> = { ...presignData.uploadHeaders };
-  const putRes = await fetch(presignData.uploadUrl, {
-    method: 'PUT',
-    headers: putHeaders,
-    body: draft.blob,
-  });
-  if (!putRes.ok) {
-    throw new Error(
-      'Upload to storage blocked. In AWS S3 → bucket hubinterior-quote-2026 → Permissions → CORS, allow PUT from https://hallway-liart.vercel.app (AllowedHeaders: *).'
-    );
-  }
-  return { id: presignData.id, url: presignData.url || '' };
-}
-
 export async function uploadEvidenceDrafts(
   actor: { name?: string; email?: string; role?: string },
   drafts: EvidenceDraft[]
 ): Promise<EvidenceUploadResult[]> {
   const uploaded: EvidenceUploadResult[] = [];
   for (const draft of drafts) {
-    const fallbackName =
-      bugEvidenceMediaKind({ fileName: draft.fileName, fileType: draft.blob.type }) === 'video'
-        ? 'recording.mp4'
-        : 'screenshot.png';
-    const fileName = draft.fileName || fallbackName;
-    const contentType = inferBugEvidenceContentType(fileName, draft.blob.type);
-    const metadata: BugEvidenceUploadMetadataDto = {
-      source: draft.source,
-      caption: draft.caption || undefined,
-      annotations: draft.annotations,
-      annotationSpace: draft.annotationSpace,
-    };
-    const maxBytes = bugEvidenceMaxBytesForMime(contentType);
-    if (draft.blob.size > maxBytes) {
-      throw new Error(
-        contentType.startsWith('video/')
-          ? 'Video must be 50 MB or smaller.'
-          : 'Images must be 8 MB or smaller.'
-      );
+    const form = new FormData();
+    form.append('actor', JSON.stringify(actor));
+    const fallbackName = draft.blob.type.startsWith('video/')
+      ? 'recording.mp4'
+      : 'screenshot.png';
+    form.append('file', draft.blob, draft.fileName || fallbackName);
+    form.append(
+      'metadata',
+      JSON.stringify({
+        source: draft.source,
+        caption: draft.caption || undefined,
+        annotations: draft.annotations,
+        annotationSpace: draft.annotationSpace,
+      } satisfies BugEvidenceUploadMetadataDto)
+    );
+    const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
+    const data = (await res.json()) as { id?: string; url?: string; message?: string };
+    if (!res.ok || !data.id) {
+      throw new Error(data.message || 'Evidence upload failed.');
     }
-    if (!isBugEvidenceAllowedMime(contentType)) {
-      throw new Error('Allowed types: JPEG, PNG, WebP, MP4, WebM, or MOV.');
-    }
-
-    if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType, fileName)) {
-      uploaded.push(
-        await uploadEvidenceDraftViaPresignedS3(actor, draft, contentType, fileName, metadata)
-      );
-    } else {
-      uploaded.push(await uploadEvidenceDraftMultipart(actor, draft, fileName, metadata));
-    }
+    uploaded.push({ id: data.id, url: data.url || '' });
   }
   return uploaded;
 }
