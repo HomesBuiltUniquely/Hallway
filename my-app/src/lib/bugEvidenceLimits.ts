@@ -1,6 +1,14 @@
 export const BUG_EVIDENCE_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 export const BUG_EVIDENCE_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 
+/** Vercel serverless rejects larger request bodies — videos use browser → S3 presigned PUT. */
+export const BUG_EVIDENCE_SERVERLESS_BODY_BYTES = 4 * 1024 * 1024;
+
+export function shouldUseBugEvidencePresignedUpload(fileSize: number, mime: string): boolean {
+  if (isBugEvidenceVideoMime(mime)) return true;
+  return fileSize > BUG_EVIDENCE_SERVERLESS_BODY_BYTES;
+}
+
 export const BUG_EVIDENCE_IMAGE_MIME = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const BUG_EVIDENCE_VIDEO_MIME = ['video/mp4', 'video/webm', 'video/quicktime'] as const;
 
