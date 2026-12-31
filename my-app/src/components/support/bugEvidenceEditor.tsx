@@ -22,6 +22,7 @@ import {
   bugEvidenceMaxBytesForMime,
   isBugEvidenceAllowedMime,
   isBugEvidenceVideoMime,
+  shouldUseBugEvidencePresignedUpload,
 } from '../../lib/bugEvidenceLimits';
 import { useApp } from '../../context/AppContext';
 
@@ -816,33 +817,119 @@ export function BugEvidenceEditor({
 
 export type EvidenceUploadResult = { id: string; url: string };
 
+async function readEvidenceApiJson(res: Response): Promise<{
+  id?: string;
+  url?: string;
+  uploadUrl?: string;
+  message?: string;
+  code?: string;
+}> {
+  const text = await res.text();
+  if (!text.trim()) {
+    return {};
+  }
+  try {
+    return JSON.parse(text) as {
+      id?: string;
+      url?: string;
+      uploadUrl?: string;
+      message?: string;
+      code?: string;
+    };
+  } catch {
+    throw new Error(
+      res.status === 413
+        ? 'Upload is too large for this server. Try a smaller file or use direct upload (videos up to 50 MB).'
+        : text.slice(0, 120) || 'Evidence upload failed.'
+    );
+  }
+}
+
+async function uploadEvidenceDraftViaPresignedS3(
+  actor: { name?: string; email?: string; role?: string },
+  draft: EvidenceDraft,
+  contentType: string,
+  fileName: string,
+  metadata: BugEvidenceUploadMetadataDto
+): Promise<EvidenceUploadResult> {
+  const presignRes = await fetch('/api/support/bugs/evidence/presign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      actor,
+      contentType,
+      fileName,
+      fileSize: draft.blob.size,
+      metadata,
+    }),
+  });
+  const presignData = await readEvidenceApiJson(presignRes);
+  if (presignData.code === 'S3_NOT_CONFIGURED') {
+    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
+  }
+  if (!presignRes.ok || !presignData.uploadUrl || !presignData.id) {
+    throw new Error(presignData.message || 'Could not start evidence upload.');
+  }
+  const putRes = await fetch(presignData.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    body: draft.blob,
+  });
+  if (!putRes.ok) {
+    throw new Error(
+      'Video upload to storage failed. If this persists, ask admin to allow PUT from this site on the S3 bucket (CORS).'
+    );
+  }
+  return { id: presignData.id, url: presignData.url || '' };
+}
+
+async function uploadEvidenceDraftMultipart(
+  actor: { name?: string; email?: string; role?: string },
+  draft: EvidenceDraft,
+  fileName: string,
+  metadata: BugEvidenceUploadMetadataDto
+): Promise<EvidenceUploadResult> {
+  const form = new FormData();
+  form.append('actor', JSON.stringify(actor));
+  form.append('file', draft.blob, fileName);
+  form.append('metadata', JSON.stringify(metadata));
+  const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
+  const data = await readEvidenceApiJson(res);
+  if (!res.ok || !data.id) {
+    throw new Error(data.message || 'Evidence upload failed.');
+  }
+  return { id: data.id, url: data.url || '' };
+}
+
 export async function uploadEvidenceDrafts(
   actor: { name?: string; email?: string; role?: string },
   drafts: EvidenceDraft[]
 ): Promise<EvidenceUploadResult[]> {
   const uploaded: EvidenceUploadResult[] = [];
   for (const draft of drafts) {
-    const form = new FormData();
-    form.append('actor', JSON.stringify(actor));
-    const fallbackName = draft.blob.type.startsWith('video/')
-      ? 'recording.mp4'
-      : 'screenshot.png';
-    form.append('file', draft.blob, draft.fileName || fallbackName);
-    form.append(
-      'metadata',
-      JSON.stringify({
-        source: draft.source,
-        caption: draft.caption || undefined,
-        annotations: draft.annotations,
-        annotationSpace: draft.annotationSpace,
-      } satisfies BugEvidenceUploadMetadataDto)
-    );
-    const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
-    const data = (await res.json()) as { id?: string; url?: string; message?: string };
-    if (!res.ok || !data.id) {
-      throw new Error(data.message || 'Evidence upload failed.');
+    const contentType = draft.blob.type || 'image/png';
+    const fallbackName = contentType.startsWith('video/') ? 'recording.mp4' : 'screenshot.png';
+    const fileName = draft.fileName || fallbackName;
+    const metadata: BugEvidenceUploadMetadataDto = {
+      source: draft.source,
+      caption: draft.caption || undefined,
+      annotations: draft.annotations,
+      annotationSpace: draft.annotationSpace,
+    };
+    const maxBytes = bugEvidenceMaxBytesForMime(contentType);
+    if (draft.blob.size > maxBytes) {
+      const label = contentType.startsWith('video/') ? '50 MB' : '8 MB';
+      throw new Error(`File exceeds the maximum size (${label}).`);
     }
-    uploaded.push({ id: data.id, url: data.url || '' });
+    if (!isBugEvidenceAllowedMime(contentType)) {
+      throw new Error('Allowed types: JPEG, PNG, WebP, MP4, WebM, or MOV.');
+    }
+
+    if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType)) {
+      uploaded.push(await uploadEvidenceDraftViaPresignedS3(actor, draft, contentType, fileName, metadata));
+    } else {
+      uploaded.push(await uploadEvidenceDraftMultipart(actor, draft, fileName, metadata));
+    }
   }
   return uploaded;
 }
