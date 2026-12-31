@@ -20,13 +20,17 @@ import type { EvidenceDraft } from '../../lib/employeeBugs';
 import { drawAnnotationShape as drawShape } from '../../lib/bugEvidenceDraw';
 import {
   BUG_EVIDENCE_MULTIPART_CHUNK_BYTES,
-  bugEvidenceMaxBytesForMime,
   bugEvidenceMediaKind,
   inferBugEvidenceContentType,
   isBugEvidenceAllowedMime,
   isBugEvidenceVideoMime,
   shouldUseBugEvidencePresignedUpload,
 } from '../../lib/bugEvidenceLimits';
+import {
+  evidenceInvalidTypeMessage,
+  evidenceUploadApiError,
+  validateEvidenceBlobForUpload,
+} from '../../lib/bugEvidenceUploadMessages';
 import { useApp } from '../../context/AppContext';
 
 export type { EvidenceDraft };
@@ -591,8 +595,15 @@ export function BugEvidenceEditor({
   };
   const fileRef = useRef<HTMLInputElement>(null);
   const [imageUrlInput, setImageUrlInput] = useState('');
+  const [attachmentError, setAttachmentError] = useState('');
 
   const addBlob = (blob: Blob, fileName: string, source: EvidenceDraft['source']) => {
+    const sizeErr = validateEvidenceBlobForUpload(fileName, blob);
+    if (sizeErr) {
+      setAttachmentError(sizeErr);
+      return;
+    }
+    setAttachmentError('');
     const previewUrl = URL.createObjectURL(blob);
     onChange([
       ...items,
@@ -615,21 +626,19 @@ export function BugEvidenceEditor({
     if (!files?.length) return;
     Array.from(files).forEach((file) => {
       const mime = mimeForUploadFile(file);
-      if (!isBugEvidenceAllowedMime(mime)) return;
-      const max = bugEvidenceMaxBytesForMime(mime);
-      if (file.size > max) {
-        const mb = Math.round(max / (1024 * 1024));
-        window.alert(
-          isBugEvidenceVideoMime(mime)
-            ? `Video must be ${mb} MB or smaller.`
-            : `Images must be ${mb} MB or smaller.`
-        );
+      if (!isBugEvidenceAllowedMime(mime)) {
+        setAttachmentError(evidenceInvalidTypeMessage());
         return;
       }
       const blob =
         mime && file.type !== mime
           ? new Blob([file], { type: mime })
           : file;
+      const sizeErr = validateEvidenceBlobForUpload(file.name, blob);
+      if (sizeErr) {
+        setAttachmentError(sizeErr);
+        return;
+      }
       addBlob(blob, file.name, 'upload');
     });
   };
@@ -712,6 +721,14 @@ export function BugEvidenceEditor({
 
   return (
     <div className="space-y-3">
+      {attachmentError ? (
+        <p
+          className="rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-xs font-semibold leading-relaxed text-brand"
+          role="alert"
+        >
+          {attachmentError}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -811,6 +828,18 @@ export function BugEvidenceEditor({
 
 export type EvidenceUploadResult = { id: string; url: string };
 
+export type EvidenceUploadProgress = {
+  fileName: string;
+  mediaKind: 'image' | 'video';
+  /** Short label for submit button / status line */
+  label: string;
+  percent?: number;
+};
+
+export type UploadEvidenceDraftsOptions = {
+  onProgress?: (progress: EvidenceUploadProgress) => void;
+};
+
 async function readEvidenceApiJson(res: Response): Promise<{
   id?: string;
   url?: string;
@@ -840,12 +869,20 @@ async function readEvidenceApiJson(res: Response): Promise<{
     };
   } catch {
     if (res.status === 404) {
-      throw new Error('Evidence upload API is not deployed. Redeploy the app with the bug-report branch.');
+      throw new Error(
+        evidenceUploadApiError('server route missing', 404, {
+          message: 'Upload API is not available on this deployment.',
+        })
+      );
     }
     throw new Error(
       res.status === 413
-        ? 'Upload is too large for this server. Videos up to 50 MB use chunked upload.'
-        : text.slice(0, 120) || 'Evidence upload failed.'
+        ? evidenceUploadApiError('file too large for server', 413, {
+            message: 'Try a smaller file (images up to 8 MB, videos up to 50 MB).',
+          })
+        : evidenceUploadApiError('unexpected response', res.status, {
+            message: text.slice(0, 160) || 'Invalid server response.',
+          })
     );
   }
 }
@@ -855,8 +892,27 @@ async function uploadEvidenceDraftChunkedS3(
   draft: EvidenceDraft,
   contentType: string,
   fileName: string,
-  metadata: BugEvidenceUploadMetadataDto
+  metadata: BugEvidenceUploadMetadataDto,
+  onProgress?: (progress: EvidenceUploadProgress) => void
 ): Promise<EvidenceUploadResult> {
+  const mediaKind = bugEvidenceMediaKind({ fileName, fileType: contentType });
+  const reportProgress = (part: number, total: number) => {
+    const percent = Math.min(99, Math.round((part / total) * 100));
+    onProgress?.({
+      fileName,
+      mediaKind,
+      label:
+        mediaKind === 'video'
+          ? `Uploading video… ${percent}%`
+          : `Uploading file… ${percent}%`,
+      percent,
+    });
+  };
+  onProgress?.({
+    fileName,
+    mediaKind,
+    label: mediaKind === 'video' ? 'Uploading video…' : 'Uploading attachment…',
+  });
   const initRes = await fetch('/api/support/bugs/evidence/multipart/init', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -877,19 +933,22 @@ async function uploadEvidenceDraftChunkedS3(
   if (initData.code === 'S3_NOT_CONFIGURED') {
     if (requiresChunked) {
       throw new Error(
-        'Large/video uploads need S3 on the server (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_BUCKET_NAME on Vercel).'
+        evidenceUploadApiError('storage configuration', 503, {
+          message: 'Video and large file storage is not configured on the server.',
+        })
       );
     }
-    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata);
+    return uploadEvidenceDraftMultipart(actor, draft, fileName, metadata, onProgress);
   }
   if (!initRes.ok || !initData.sessionId || !initData.id) {
-    throw new Error(initData.message || 'Could not start chunked evidence upload.');
+    throw new Error(evidenceUploadApiError('start', initRes.status, initData));
   }
 
   const partSize = initData.partSize || BUG_EVIDENCE_MULTIPART_CHUNK_BYTES;
   const totalParts =
     initData.totalParts || Math.ceil(draft.blob.size / partSize);
   let partNumber = 1;
+  reportProgress(0, totalParts);
   for (let offset = 0; offset < draft.blob.size; offset += partSize) {
     const slice = draft.blob.slice(offset, offset + partSize);
     const form = new FormData();
@@ -903,11 +962,20 @@ async function uploadEvidenceDraftChunkedS3(
     });
     const partData = await readEvidenceApiJson(partRes);
     if (!partRes.ok) {
-      throw new Error(partData.message || `Failed to upload part ${partNumber} of ${totalParts}.`);
+      throw new Error(
+        evidenceUploadApiError(`part ${partNumber} of ${totalParts}`, partRes.status, partData)
+      );
     }
+    reportProgress(partNumber, totalParts);
     partNumber += 1;
   }
 
+  onProgress?.({
+    fileName,
+    mediaKind,
+    label: 'Finalizing upload…',
+    percent: 99,
+  });
   const completeRes = await fetch('/api/support/bugs/evidence/multipart/complete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -915,8 +983,14 @@ async function uploadEvidenceDraftChunkedS3(
   });
   const completeData = await readEvidenceApiJson(completeRes);
   if (!completeRes.ok || !completeData.id) {
-    throw new Error(completeData.message || 'Failed to finalize evidence upload.');
+    throw new Error(evidenceUploadApiError('finalize', completeRes.status, completeData));
   }
+  onProgress?.({
+    fileName,
+    mediaKind,
+    label: mediaKind === 'video' ? 'Video uploaded' : 'Upload complete',
+    percent: 100,
+  });
   return { id: completeData.id, url: completeData.url || initData.url || '' };
 }
 
@@ -984,8 +1058,15 @@ async function uploadEvidenceDraftMultipart(
   actor: { name?: string; email?: string; role?: string },
   draft: EvidenceDraft,
   fileName: string,
-  metadata: BugEvidenceUploadMetadataDto
+  metadata: BugEvidenceUploadMetadataDto,
+  onProgress?: (progress: EvidenceUploadProgress) => void
 ): Promise<EvidenceUploadResult> {
+  const mediaKind = bugEvidenceMediaKind({ fileName, fileType: draft.blob.type });
+  onProgress?.({
+    fileName,
+    mediaKind,
+    label: mediaKind === 'video' ? 'Uploading video…' : 'Uploading image…',
+  });
   const form = new FormData();
   form.append('actor', JSON.stringify(actor));
   form.append('file', draft.blob, fileName);
@@ -993,15 +1074,23 @@ async function uploadEvidenceDraftMultipart(
   const res = await fetch('/api/support/bugs/evidence', { method: 'POST', body: form });
   const data = await readEvidenceApiJson(res);
   if (!res.ok || !data.id) {
-    throw new Error(data.message || 'Evidence upload failed.');
+    throw new Error(evidenceUploadApiError('upload', res.status, data));
   }
+  onProgress?.({
+    fileName,
+    mediaKind,
+    label: mediaKind === 'video' ? 'Video uploaded' : 'Image uploaded',
+    percent: 100,
+  });
   return { id: data.id, url: data.url || '' };
 }
 
 export async function uploadEvidenceDrafts(
   actor: { name?: string; email?: string; role?: string },
-  drafts: EvidenceDraft[]
+  drafts: EvidenceDraft[],
+  options?: UploadEvidenceDraftsOptions
 ): Promise<EvidenceUploadResult[]> {
+  const onProgress = options?.onProgress;
   const uploaded: EvidenceUploadResult[] = [];
   for (const draft of drafts) {
     const fallbackName =
@@ -1016,21 +1105,26 @@ export async function uploadEvidenceDrafts(
       annotations: draft.annotations,
       annotationSpace: draft.annotationSpace,
     };
-    const maxBytes = bugEvidenceMaxBytesForMime(contentType);
-    if (draft.blob.size > maxBytes) {
-      const label = contentType.startsWith('video/') ? '50 MB' : '8 MB';
-      throw new Error(`File exceeds the maximum size (${label}).`);
-    }
-    if (!isBugEvidenceAllowedMime(contentType)) {
-      throw new Error('Allowed types: JPEG, PNG, WebP, MP4, WebM, or MOV.');
+    const sizeErr = validateEvidenceBlobForUpload(fileName, draft.blob);
+    if (sizeErr) {
+      throw new Error(sizeErr);
     }
 
     if (shouldUseBugEvidencePresignedUpload(draft.blob.size, contentType, fileName)) {
       uploaded.push(
-        await uploadEvidenceDraftChunkedS3(actor, draft, contentType, fileName, metadata)
+        await uploadEvidenceDraftChunkedS3(
+          actor,
+          draft,
+          contentType,
+          fileName,
+          metadata,
+          onProgress
+        )
       );
     } else {
-      uploaded.push(await uploadEvidenceDraftMultipart(actor, draft, fileName, metadata));
+      uploaded.push(
+        await uploadEvidenceDraftMultipart(actor, draft, fileName, metadata, onProgress)
+      );
     }
   }
   return uploaded;

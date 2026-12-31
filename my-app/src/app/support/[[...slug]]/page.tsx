@@ -368,6 +368,7 @@ function ReportBugSection() {
   }, [initialForm]);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitStatus, setSubmitStatus] = useState('');
   const [successTicket, setSuccessTicket] = useState<string | null>(null);
 
   const submit = async () => {
@@ -379,8 +380,12 @@ function ReportBugSection() {
     if (submitting) return;
     setSubmitting(true);
     setError('');
+    setSubmitStatus('');
     try {
-      const uploads = await uploadEvidenceDrafts(currentUser, form.evidenceDrafts);
+      const uploads = await uploadEvidenceDrafts(currentUser, form.evidenceDrafts, {
+        onProgress: (p) => setSubmitStatus(p.label),
+      });
+      setSubmitStatus('Saving report…');
       const response = await reportBugViaApi(
         currentUser,
         form,
@@ -390,9 +395,14 @@ function ReportBugSection() {
     } catch (apiErr: unknown) {
       const message =
         apiErr instanceof Error ? apiErr.message : 'Could not submit bug report.';
-      setError(message);
+      setError(
+        message.startsWith('Evidence upload failed') || message.includes('MB')
+          ? message
+          : `Report save failed: ${message}`
+      );
     } finally {
       setSubmitting(false);
+      setSubmitStatus('');
     }
   };
 
@@ -448,8 +458,16 @@ function ReportBugSection() {
             onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
           />
         </section>
+        {submitStatus && submitting ? (
+          <p className="text-xs font-semibold text-ink/70" aria-live="polite">
+            {submitStatus}
+          </p>
+        ) : null}
         {error && (
-          <p className="text-sm font-semibold text-brand" role="alert">
+          <p
+            className="rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-sm font-semibold leading-relaxed text-brand"
+            role="alert"
+          >
             {error}
           </p>
         )}
@@ -466,7 +484,7 @@ function ReportBugSection() {
             disabled={submitting}
             className="inline-flex justify-center rounded-xl bg-brand px-8 py-2.5 text-sm font-bold text-white disabled:opacity-50"
           >
-            {submitting ? 'Submitting…' : 'Submit Report'}
+            {submitting ? submitStatus || 'Submitting…' : 'Submit Report'}
           </button>
         </div>
       </div>
@@ -630,21 +648,32 @@ function ReopenTicketModal({
   const [drafts, setDrafts] = useState(EMPTY_BUG_REPORT_FORM.evidenceDrafts);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [busyStatus, setBusyStatus] = useState('');
 
   const submit = async () => {
     setBusy(true);
     setError('');
+    setBusyStatus('');
     try {
-      const uploads = await uploadEvidenceDrafts(actor, drafts);
+      const uploads = await uploadEvidenceDrafts(actor, drafts, {
+        onProgress: (p) => setBusyStatus(p.label),
+      });
+      setBusyStatus('Reopening ticket…');
       const saved = await reopenBugViaApi(actor, bugId, {
         comment,
         attachmentIds: uploads.map((u) => u.id),
       });
       onSuccess(saved);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Could not reopen ticket.');
+      const message = e instanceof Error ? e.message : 'Could not reopen ticket.';
+      setError(
+        message.startsWith('Evidence upload failed') || message.includes('MB')
+          ? message
+          : `Reopen failed: ${message}`
+      );
     } finally {
       setBusy(false);
+      setBusyStatus('');
     }
   };
 
@@ -666,7 +695,19 @@ function ReopenTicketModal({
           <p className="text-[10px] font-extrabold uppercase text-ink/50">New screenshots (optional)</p>
           <BugEvidenceEditor items={drafts} onChange={setDrafts} />
         </div>
-        {error && <p className="mt-2 text-xs font-semibold text-brand">{error}</p>}
+        {busyStatus && busy ? (
+          <p className="mt-2 text-xs font-semibold text-ink/70" aria-live="polite">
+            {busyStatus}
+          </p>
+        ) : null}
+        {error ? (
+          <p
+            className="mt-2 rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-xs font-semibold leading-relaxed text-brand"
+            role="alert"
+          >
+            {error}
+          </p>
+        ) : null}
         <div className="mt-4 flex gap-2">
           <button
             type="button"
@@ -681,7 +722,7 @@ function ReopenTicketModal({
             onClick={() => void submit()}
             className="flex-1 rounded-xl bg-brand py-2 text-xs font-bold text-white disabled:opacity-50"
           >
-            {busy ? 'Reopening…' : 'Reopen'}
+            {busy ? busyStatus || 'Reopening…' : 'Reopen'}
           </button>
         </div>
       </div>
