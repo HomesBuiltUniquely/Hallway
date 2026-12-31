@@ -39,13 +39,27 @@ export function isSupportBugS3Configured(): boolean {
   );
 }
 
+function awsCredentials() {
+  return {
+    accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
+    secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
+  };
+}
+
 function s3Client(): S3Client {
   return new S3Client({
     region: (process.env.AWS_REGION || 'ap-south-2').trim(),
-    credentials: {
-      accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
-      secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
-    },
+    credentials: awsCredentials(),
+  });
+}
+
+/** Presign for browser PUT — skip flexible checksums (not supported by fetch). */
+function presignS3Client(): S3Client {
+  return new S3Client({
+    region: (process.env.AWS_REGION || 'ap-south-2').trim(),
+    credentials: awsCredentials(),
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
   });
 }
 
@@ -128,7 +142,7 @@ export async function createPresignedBugEvidenceUpload(
   fileName: string,
   fileSize: number,
   meta: BugEvidenceUploadMetadataDto
-): Promise<{ id: string; url: string; uploadUrl: string }> {
+): Promise<{ id: string; url: string; uploadUrl: string; uploadHeaders: Record<string, string> }> {
   if (!isSupportBugS3Configured()) {
     throw new Error('S3_NOT_CONFIGURED');
   }
@@ -146,13 +160,13 @@ export async function createPresignedBugEvidenceUpload(
   const safeName = (fileName || `${defaultStem}.${ext}`).replace(/[^\w.\-]+/g, '_');
   const key = `${bugEvidencePrefix()}${id}.${ext}`;
 
+  const uploadHeaders: Record<string, string> = { 'Content-Type': contentType };
   const uploadUrl = await getSignedUrl(
-    s3Client(),
+    presignS3Client(),
     new PutObjectCommand({
       Bucket: bucketName(),
       Key: key,
       ContentType: contentType,
-      ContentLength: fileSize,
     }),
     { expiresIn: 900 }
   );
@@ -172,7 +186,7 @@ export async function createPresignedBugEvidenceUpload(
     createdAt: new Date().toISOString(),
   };
   await writePendingMeta(record);
-  return { id, url, uploadUrl };
+  return { id, url, uploadUrl, uploadHeaders };
 }
 
 export async function uploadBugEvidenceFile(

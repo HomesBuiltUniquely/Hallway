@@ -814,6 +814,7 @@ async function readEvidenceApiJson(res: Response): Promise<{
   id?: string;
   url?: string;
   uploadUrl?: string;
+  uploadHeaders?: Record<string, string>;
   message?: string;
   code?: string;
 }> {
@@ -824,6 +825,7 @@ async function readEvidenceApiJson(res: Response): Promise<{
       id?: string;
       url?: string;
       uploadUrl?: string;
+      uploadHeaders?: Record<string, string>;
       message?: string;
       code?: string;
     };
@@ -889,14 +891,15 @@ async function uploadEvidenceDraftViaPresignedS3(
   if (!presignRes.ok || !presignData.uploadUrl || !presignData.id) {
     throw new Error(presignData.message || 'Could not start evidence upload.');
   }
+  const putHeaders: Record<string, string> = { ...presignData.uploadHeaders };
   const putRes = await fetch(presignData.uploadUrl, {
     method: 'PUT',
-    headers: { 'Content-Type': contentType },
+    headers: putHeaders,
     body: draft.blob,
   });
   if (!putRes.ok) {
     throw new Error(
-      'Upload to storage failed. Add S3 CORS: allow PUT from https://hallway-liart.vercel.app and http://localhost:3000.'
+      'Upload to storage blocked. In AWS S3 → bucket hubinterior-quote-2026 → Permissions → CORS, allow PUT from https://hallway-liart.vercel.app (AllowedHeaders: *).'
     );
   }
   return { id: presignData.id, url: presignData.url || '' };
