@@ -1,10 +1,18 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+  UploadPartCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { BugEvidenceDto, BugEvidenceUploadMetadataDto } from '../types/supportBugApi';
 import {
+  BUG_EVIDENCE_MULTIPART_CHUNK_BYTES,
   bugEvidenceMaxBytesForMime,
   isBugEvidenceAllowedMime,
 } from './bugEvidenceLimits';
@@ -39,18 +47,74 @@ export function isSupportBugS3Configured(): boolean {
   );
 }
 
+function awsCredentials() {
+  return {
+    accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
+    secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
+  };
+}
+
 function s3Client(): S3Client {
   return new S3Client({
     region: (process.env.AWS_REGION || 'ap-south-2').trim(),
-    credentials: {
-      accessKeyId: (process.env.AWS_ACCESS_KEY_ID || '').trim(),
-      secretAccessKey: (process.env.AWS_SECRET_ACCESS_KEY || '').trim(),
-    },
+    credentials: awsCredentials(),
+  });
+}
+
+function presignS3Client(): S3Client {
+  return new S3Client({
+    region: (process.env.AWS_REGION || 'ap-south-2').trim(),
+    credentials: awsCredentials(),
+    requestChecksumCalculation: 'WHEN_REQUIRED',
+    responseChecksumValidation: 'WHEN_REQUIRED',
   });
 }
 
 function pendingMetaS3Key(id: string): string {
   return `${bugEvidencePrefix()}pending/${id}.json`;
+}
+
+function multipartSessionS3Key(id: string): string {
+  return `${bugEvidencePrefix()}pending/multipart/${id}.json`;
+}
+
+type MultipartUploadSession = {
+  id: string;
+  key: string;
+  s3UploadId: string;
+  contentType: string;
+  fileName: string;
+  fileSize: number;
+  totalParts: number;
+  meta: BugEvidenceUploadMetadataDto;
+  parts: { partNumber: number; etag: string }[];
+  url: string;
+  createdAt: string;
+};
+
+async function readMultipartSession(id: string): Promise<MultipartUploadSession | null> {
+  if (!isSupportBugS3Configured()) return null;
+  try {
+    const res = await s3Client().send(
+      new GetObjectCommand({ Bucket: bucketName(), Key: multipartSessionS3Key(id) })
+    );
+    const raw = await res.Body?.transformToString();
+    if (!raw) return null;
+    return JSON.parse(raw) as MultipartUploadSession;
+  } catch {
+    return null;
+  }
+}
+
+async function writeMultipartSession(session: MultipartUploadSession): Promise<void> {
+  await s3Client().send(
+    new PutObjectCommand({
+      Bucket: bucketName(),
+      Key: multipartSessionS3Key(session.id),
+      Body: JSON.stringify(session),
+      ContentType: 'application/json',
+    })
+  );
 }
 
 function publicUrlForS3Key(key: string): string {
@@ -129,7 +193,7 @@ export async function createPresignedBugEvidenceUpload(
   fileName: string,
   fileSize: number,
   meta: BugEvidenceUploadMetadataDto
-): Promise<{ id: string; url: string; uploadUrl: string }> {
+): Promise<{ id: string; url: string; uploadUrl: string; uploadHeaders: Record<string, string> }> {
   if (!isSupportBugS3Configured()) {
     throw new Error('S3_NOT_CONFIGURED');
   }
@@ -147,13 +211,13 @@ export async function createPresignedBugEvidenceUpload(
   const safeName = (fileName || `${defaultStem}.${ext}`).replace(/[^\w.\-]+/g, '_');
   const key = `${bugEvidencePrefix()}${id}.${ext}`;
 
+  const uploadHeaders: Record<string, string> = { 'Content-Type': contentType };
   const uploadUrl = await getSignedUrl(
-    s3Client(),
+    presignS3Client(),
     new PutObjectCommand({
       Bucket: bucketName(),
       Key: key,
       ContentType: contentType,
-      ContentLength: fileSize,
     }),
     { expiresIn: 900 }
   );
@@ -173,7 +237,167 @@ export async function createPresignedBugEvidenceUpload(
     createdAt: new Date().toISOString(),
   };
   await writePendingMeta(record);
-  return { id, url, uploadUrl };
+  return { id, url, uploadUrl, uploadHeaders };
+}
+
+export async function beginMultipartBugEvidenceUpload(
+  contentType: string,
+  fileName: string,
+  fileSize: number,
+  meta: BugEvidenceUploadMetadataDto
+): Promise<{
+  sessionId: string;
+  id: string;
+  url: string;
+  partSize: number;
+  totalParts: number;
+}> {
+  if (!isSupportBugS3Configured()) {
+    throw new Error('S3_NOT_CONFIGURED');
+  }
+  if (!isBugEvidenceAllowedMime(contentType)) {
+    throw new Error('INVALID_TYPE');
+  }
+  const maxBytes = bugEvidenceMaxBytesForMime(contentType);
+  if (fileSize > maxBytes) {
+    throw new Error('FILE_TOO_LARGE');
+  }
+  if (fileSize <= 0) {
+    throw new Error('INVALID_SIZE');
+  }
+
+  const id = `ev-${randomUUID()}`;
+  const ext = extForContentType(contentType);
+  const defaultStem = contentType.startsWith('video/') ? 'recording' : 'screenshot';
+  const safeName = (fileName || `${defaultStem}.${ext}`).replace(/[^\w.\-]+/g, '_');
+  const key = `${bugEvidencePrefix()}${id}.${ext}`;
+  const partSize = BUG_EVIDENCE_MULTIPART_CHUNK_BYTES;
+  const totalParts = Math.ceil(fileSize / partSize);
+
+  const created = await s3Client().send(
+    new CreateMultipartUploadCommand({
+      Bucket: bucketName(),
+      Key: key,
+      ContentType: contentType,
+    })
+  );
+  const s3UploadId = created.UploadId;
+  if (!s3UploadId) {
+    throw new Error('MULTIPART_START_FAILED');
+  }
+
+  const url = publicUrlForS3Key(key);
+  const session: MultipartUploadSession = {
+    id,
+    key,
+    s3UploadId,
+    contentType,
+    fileName: safeName,
+    fileSize,
+    totalParts,
+    meta: {
+      source: meta.source,
+      caption: meta.caption,
+      annotations: meta.annotations || [],
+      annotationSpace: meta.annotationSpace,
+    },
+    parts: [],
+    url,
+    createdAt: new Date().toISOString(),
+  };
+  await writeMultipartSession(session);
+
+  return { sessionId: id, id, url, partSize, totalParts };
+}
+
+export async function uploadMultipartBugEvidencePart(
+  sessionId: string,
+  partNumber: number,
+  chunk: Buffer
+): Promise<void> {
+  const session = await readMultipartSession(sessionId);
+  if (!session) {
+    throw new Error('SESSION_NOT_FOUND');
+  }
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > session.totalParts) {
+    throw new Error('INVALID_PART');
+  }
+  if (chunk.length === 0) {
+    throw new Error('EMPTY_PART');
+  }
+  if (partNumber < session.totalParts && chunk.length > BUG_EVIDENCE_MULTIPART_CHUNK_BYTES) {
+    throw new Error('PART_TOO_LARGE');
+  }
+  if (partNumber === session.totalParts) {
+    const expectedLast =
+      session.fileSize - BUG_EVIDENCE_MULTIPART_CHUNK_BYTES * (session.totalParts - 1);
+    if (chunk.length !== expectedLast) {
+      throw new Error('INVALID_LAST_PART_SIZE');
+    }
+  }
+
+  const uploaded = await s3Client().send(
+    new UploadPartCommand({
+      Bucket: bucketName(),
+      Key: session.key,
+      UploadId: session.s3UploadId,
+      PartNumber: partNumber,
+      Body: chunk,
+    })
+  );
+  const etag = uploaded.ETag;
+  if (!etag) {
+    throw new Error('PART_UPLOAD_FAILED');
+  }
+
+  const parts = session.parts.filter((p) => p.partNumber !== partNumber);
+  parts.push({ partNumber, etag });
+  parts.sort((a, b) => a.partNumber - b.partNumber);
+  session.parts = parts;
+  await writeMultipartSession(session);
+}
+
+export async function completeMultipartBugEvidenceUpload(
+  sessionId: string
+): Promise<{ id: string; url: string }> {
+  const session = await readMultipartSession(sessionId);
+  if (!session) {
+    throw new Error('SESSION_NOT_FOUND');
+  }
+  if (session.parts.length !== session.totalParts) {
+    throw new Error('INCOMPLETE_UPLOAD');
+  }
+
+  await s3Client().send(
+    new CompleteMultipartUploadCommand({
+      Bucket: bucketName(),
+      Key: session.key,
+      UploadId: session.s3UploadId,
+      MultipartUpload: {
+        Parts: session.parts.map((p) => ({
+          PartNumber: p.partNumber,
+          ETag: p.etag,
+        })),
+      },
+    })
+  );
+
+  const record: PendingMeta = {
+    id: session.id,
+    fileName: session.fileName,
+    fileType: session.contentType,
+    fileSize: session.fileSize,
+    source: session.meta.source,
+    caption: session.meta.caption,
+    annotations: session.meta.annotations || [],
+    annotationSpace: session.meta.annotationSpace,
+    localFile: '',
+    url: session.url,
+    createdAt: session.createdAt,
+  };
+  await writePendingMeta(record);
+
+  return { id: session.id, url: session.url };
 }
 
 export async function uploadBugEvidenceFile(

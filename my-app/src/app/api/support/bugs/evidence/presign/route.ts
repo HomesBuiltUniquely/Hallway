@@ -8,6 +8,17 @@ import type { BugEvidenceUploadMetadataDto } from '@/types/supportBugApi';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+export function GET() {
+  return NextResponse.json(
+    {
+      success: false,
+      code: 'METHOD_NOT_ALLOWED',
+      message: 'Use POST to request a presigned evidence upload URL.',
+    },
+    { status: 405 }
+  );
+}
+
 type PresignBody = {
   actor?: unknown;
   contentType?: string;
