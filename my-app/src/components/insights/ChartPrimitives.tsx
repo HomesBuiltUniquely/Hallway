@@ -75,7 +75,7 @@ export function HorizontalBars({
               {item.hint ?? item.value}
             </span>
           </div>
-          <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+          <div className="h-2.5 bg-surface-muted dark:bg-slate-800 rounded-full overflow-hidden">
             <div
               className={`h-full rounded-full ${item.color || 'bg-sky-500'}`}
               style={{ width: `${Math.min(100, (item.value / peak) * 100)}%` }}

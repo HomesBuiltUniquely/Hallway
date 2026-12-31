@@ -31,6 +31,15 @@ declare global {
   var _hallwayDbPoolKey: string | undefined;
 }
 
+/** Safe for logs — host + database name only (no credentials). */
+export function getDatabaseTargetInfo(): { host: string; port: number; database: string } {
+  return {
+    host: process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com',
+    port: parseInt(process.env.DB_PORT || '3306', 10),
+    database: process.env.DB_NAME || 'hallway_db',
+  };
+}
+
 export function getPool(): Pool {
   const currentHost = process.env.DB_HOST || 'database-1.cl002gu0o5ft.ap-south-2.rds.amazonaws.com';
   // Bump key when TZ strategy changes so hot-reload drops the old pool.

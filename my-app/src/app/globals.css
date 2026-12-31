@@ -22,6 +22,7 @@
   --ink: #32261C;
   --accent-cyan: #00B0ED;
   --accent-gold: #EBD457;
+  --beige: #DCD0C1;
 
   --surface: #FFFFFF;
   --surface-muted: #F1F2F6;
@@ -45,6 +46,7 @@
   --ink: #F1F2F6;
   --accent-cyan: #00B0ED;
   --accent-gold: #EBD457;
+  --beige: #5A4A3C;
 
   --surface: #1A1410;
   --surface-muted: #241C16;
@@ -66,6 +68,7 @@
   --color-ink: var(--ink);
   --color-accent-cyan: var(--accent-cyan);
   --color-accent-gold: var(--accent-gold);
+  --color-beige: var(--beige);
   --color-surface: var(--surface);
   --color-surface-muted: var(--surface-muted);
   --color-surface-warm: var(--surface-warm);

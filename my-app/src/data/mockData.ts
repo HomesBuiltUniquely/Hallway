@@ -45,6 +45,18 @@ export const designerUserMock: User = {
   isOnline: true,
 };
 
+/** Sample employee for My Bug Reports UI (non–Super Admin). */
+export const employeeUserMock: User = {
+  id: 'u4',
+  name: 'John Santos',
+  role: 'SALES_EXECUTIVE',
+  initials: 'JS',
+  avatar: '',
+  email: 'john.santos@hows.internal',
+  department: 'Sales',
+  isOnline: true,
+};
+
 export const crmLeadsMock: CrmLeadItem[] = [];
 export const initialFeedPosts: FeedPost[] = announcementsSeed as FeedPost[];
 export const calendarEventsMock: CalendarEvent[] = [];

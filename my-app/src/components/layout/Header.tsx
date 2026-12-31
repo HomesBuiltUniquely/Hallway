@@ -89,6 +89,13 @@ export default function Header() {
     if (pathname === '/crm-erp') return { module: 'Hows CRM', title: 'Lead Management' };
     if (pathname === '/insights') return { module: 'Hows CRM', title: 'CRM Insights' };
     if (pathname === '/design-erp') return { module: 'Hows Design', title: '3D Spatial Studio' };
+    if (pathname === '/support/bugs') return { module: 'Support & QA', title: 'Bug Action Dashboard' };
+    if (pathname === '/support/bugs/all') return { module: 'Support & QA', title: 'All Bug Reports' };
+    if (pathname === '/support/bugs/reports') return { module: 'Support & QA', title: 'Reports' };
+    if (pathname.startsWith('/support/bugs/')) return { module: 'Support & QA', title: 'Bug Detail' };
+    if (pathname === '/support/my-bugs') return { module: 'Support & QA', title: 'My Bug Reports' };
+    if (pathname.startsWith('/support/my-bugs/'))
+      return { module: 'Support & QA', title: 'My Bug Detail' };
     return { module: 'HUB Live', title: 'Home Feed' };
   };
 
@@ -164,9 +171,9 @@ export default function Header() {
           {pageInfo.module}
         </span>
         <span className="text-slate-300 dark:text-slate-600 text-xs font-bold">›</span>
-        <div className="flex items-center gap-1.5 px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-full text-xs font-bold border border-slate-200/80 dark:border-slate-700/60">
-          <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-          <span>{pageInfo.title}</span>
+        <div className="flex max-w-[42vw] items-center gap-1.5 truncate px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-full text-xs font-bold border border-slate-200/80 dark:border-slate-700/60 sm:max-w-none">
+          <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-sky-500" />
+          <span className="truncate">{pageInfo.title}</span>
         </div>
       </div>
 

@@ -14,6 +14,7 @@ import {
   currentUserMock,
   alternateUserMock,
   designerUserMock,
+  employeeUserMock,
   initialFeedPosts,
   actionItemsMock,
   crmLeadsMock,
@@ -271,7 +272,7 @@ interface AppContextType {
     }
   ) => void;
   logout: () => void;
-  switchUser: (targetRole?: 'admin' | 'crm' | 'design') => void;
+  switchUser: (targetRole?: 'admin' | 'crm' | 'design' | 'employee') => void;
   notifications: NotificationItem[];
   notificationsCount: number;
   markAllNotificationsRead: () => void;
@@ -2155,12 +2156,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     clearDesignHandoff();
   };
 
-  const switchUser = (target?: 'admin' | 'crm' | 'design') => {
+  const switchUser = (target?: 'admin' | 'crm' | 'design' | 'employee') => {
     if (target === 'design') {
       setCurrentUser(designerUserMock);
       setLoginPortal('design');
     } else if (target === 'crm') {
       setCurrentUser(alternateUserMock);
+      setLoginPortal('crm');
+    } else if (target === 'employee') {
+      setCurrentUser(employeeUserMock);
       setLoginPortal('crm');
     } else {
       if (currentUser.id === 'u1') {
@@ -2169,6 +2173,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } else if (currentUser.id === 'u2') {
         setCurrentUser(designerUserMock);
         setLoginPortal('design');
+      } else if (currentUser.id === 'u3') {
+        setCurrentUser(employeeUserMock);
+        setLoginPortal('crm');
       } else {
         setCurrentUser(currentUserMock);
         setLoginPortal('crm');
