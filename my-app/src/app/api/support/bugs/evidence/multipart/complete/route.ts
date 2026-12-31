@@ -26,8 +26,14 @@ export async function POST(request: Request) {
     const message = err instanceof Error ? err.message : 'COMPLETE_FAILED';
     const status =
       message === 'SESSION_NOT_FOUND' ? 404 : message === 'INCOMPLETE_UPLOAD' ? 400 : 500;
+    const friendly =
+      message.includes('smaller than the minimum allowed size')
+        ? 'Upload failed: internal chunk size did not meet S3 rules. Please retry after redeploy.'
+        : message === 'INCOMPLETE_UPLOAD'
+          ? 'Not all file chunks were received before finalize.'
+          : 'Failed to complete upload.';
     return NextResponse.json(
-      { success: false, code: message, message: 'Failed to complete upload.' },
+      { success: false, code: message, message: friendly },
       { status }
     );
   }

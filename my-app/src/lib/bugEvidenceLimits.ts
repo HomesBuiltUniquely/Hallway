@@ -4,7 +4,11 @@ export const BUG_EVIDENCE_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 /** Bodies larger than this cannot pass through Vercel serverless — use chunked API upload. */
 export const BUG_EVIDENCE_SERVERLESS_BODY_BYTES = 4 * 1024 * 1024;
 
+/** Client → API chunk size (must stay under Vercel ~4.5 MB request limit). */
 export const BUG_EVIDENCE_MULTIPART_CHUNK_BYTES = 3 * 1024 * 1024;
+
+/** AWS S3: every part except the last must be at least 5 MB (we coalesce on the server). */
+export const S3_MULTIPART_MIN_PART_BYTES = 5 * 1024 * 1024;
 
 export function inferBugEvidenceContentType(fileName: string, blobType?: string): string {
   const type = (blobType || '').trim();

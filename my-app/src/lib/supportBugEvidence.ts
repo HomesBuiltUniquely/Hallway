@@ -13,6 +13,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { BugEvidenceDto, BugEvidenceUploadMetadataDto } from '../types/supportBugApi';
 import {
   BUG_EVIDENCE_MULTIPART_CHUNK_BYTES,
+  S3_MULTIPART_MIN_PART_BYTES,
   bugEvidenceMaxBytesForMime,
   isBugEvidenceAllowedMime,
 } from './bugEvidenceLimits';
@@ -85,8 +86,13 @@ type MultipartUploadSession = {
   contentType: string;
   fileName: string;
   fileSize: number;
+  /** Number of client chunks (3 MB each) the uploader will send. */
   totalParts: number;
+  receivedClientParts: number[];
+  pendingBufferB64: string;
+  nextS3PartNumber: number;
   meta: BugEvidenceUploadMetadataDto;
+  /** Completed S3 multipart parts (≥ 5 MB each, except possibly the final). */
   parts: { partNumber: number; etag: string }[];
   url: string;
   createdAt: string;
@@ -295,6 +301,9 @@ export async function beginMultipartBugEvidenceUpload(
     fileName: safeName,
     fileSize,
     totalParts,
+    receivedClientParts: [],
+    pendingBufferB64: '',
+    nextS3PartNumber: 1,
     meta: {
       source: meta.source,
       caption: meta.caption,
@@ -308,6 +317,25 @@ export async function beginMultipartBugEvidenceUpload(
   await writeMultipartSession(session);
 
   return { sessionId: id, id, url, partSize, totalParts };
+}
+
+async function appendS3MultipartPart(session: MultipartUploadSession, body: Buffer): Promise<void> {
+  if (body.length === 0) return;
+  const uploaded = await s3Client().send(
+    new UploadPartCommand({
+      Bucket: bucketName(),
+      Key: session.key,
+      UploadId: session.s3UploadId,
+      PartNumber: session.nextS3PartNumber,
+      Body: body,
+    })
+  );
+  const etag = uploaded.ETag;
+  if (!etag) {
+    throw new Error('PART_UPLOAD_FAILED');
+  }
+  session.parts.push({ partNumber: session.nextS3PartNumber, etag });
+  session.nextS3PartNumber += 1;
 }
 
 export async function uploadMultipartBugEvidencePart(
@@ -325,35 +353,30 @@ export async function uploadMultipartBugEvidencePart(
   if (chunk.length === 0) {
     throw new Error('EMPTY_PART');
   }
-  if (partNumber < session.totalParts && chunk.length > BUG_EVIDENCE_MULTIPART_CHUNK_BYTES) {
+  if (chunk.length > BUG_EVIDENCE_MULTIPART_CHUNK_BYTES + 256 * 1024) {
     throw new Error('PART_TOO_LARGE');
   }
-  if (partNumber === session.totalParts) {
-    const expectedLast =
-      session.fileSize - BUG_EVIDENCE_MULTIPART_CHUNK_BYTES * (session.totalParts - 1);
-    if (chunk.length !== expectedLast) {
-      throw new Error('INVALID_LAST_PART_SIZE');
-    }
+  if (!session.receivedClientParts) {
+    session.receivedClientParts = [];
+  }
+  if (session.receivedClientParts.includes(partNumber)) {
+    return;
   }
 
-  const uploaded = await s3Client().send(
-    new UploadPartCommand({
-      Bucket: bucketName(),
-      Key: session.key,
-      UploadId: session.s3UploadId,
-      PartNumber: partNumber,
-      Body: chunk,
-    })
-  );
-  const etag = uploaded.ETag;
-  if (!etag) {
-    throw new Error('PART_UPLOAD_FAILED');
+  let pending = Buffer.concat([
+    session.pendingBufferB64 ? Buffer.from(session.pendingBufferB64, 'base64') : Buffer.alloc(0),
+    chunk,
+  ]);
+
+  while (pending.length >= S3_MULTIPART_MIN_PART_BYTES) {
+    const slice = pending.subarray(0, S3_MULTIPART_MIN_PART_BYTES);
+    pending = pending.subarray(S3_MULTIPART_MIN_PART_BYTES);
+    await appendS3MultipartPart(session, slice);
   }
 
-  const parts = session.parts.filter((p) => p.partNumber !== partNumber);
-  parts.push({ partNumber, etag });
-  parts.sort((a, b) => a.partNumber - b.partNumber);
-  session.parts = parts;
+  session.pendingBufferB64 = pending.length > 0 ? pending.toString('base64') : '';
+  session.receivedClientParts.push(partNumber);
+  session.receivedClientParts.sort((a, b) => a - b);
   await writeMultipartSession(session);
 }
 
@@ -364,7 +387,21 @@ export async function completeMultipartBugEvidenceUpload(
   if (!session) {
     throw new Error('SESSION_NOT_FOUND');
   }
-  if (session.parts.length !== session.totalParts) {
+  const received = session.receivedClientParts || [];
+  if (received.length !== session.totalParts) {
+    throw new Error('INCOMPLETE_UPLOAD');
+  }
+
+  const tail = session.pendingBufferB64
+    ? Buffer.from(session.pendingBufferB64, 'base64')
+    : Buffer.alloc(0);
+  if (tail.length > 0) {
+    await appendS3MultipartPart(session, tail);
+    session.pendingBufferB64 = '';
+    await writeMultipartSession(session);
+  }
+
+  if (session.parts.length === 0) {
     throw new Error('INCOMPLETE_UPLOAD');
   }
 
